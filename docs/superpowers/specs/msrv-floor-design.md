@@ -54,7 +54,7 @@ Rust 프로젝트의 MSRV **하한**을 컴파일 없이 빠르게 추린다. �
 | 문법 기능 | 도구에 작성한 감지 규칙 + 표의 버전 |
 | `std`·`core`·`alloc` API | 명시된 경로와 `use`로 확인되는 경로만. `Type::function` 같은 연관 함수와 상수는 제외 |
 | `edition` | `Cargo.toml` (workspace 상속 포함) |
-| 의존성 `rust-version` | `cargo metadata` |
+| 의존성 `rust-version` | `Cargo.toml`이 허용하는 더 오래된 버전으로 낮춰 본 뒤 `cargo metadata` |
 
 **[내 판단]** 하한을 잘못 높이지 않기 위한 규칙:
 
@@ -63,7 +63,13 @@ Rust 프로젝트의 MSRV **하한**을 컴파일 없이 빠르게 추린다. �
 - trait이나 그 메서드에 내장 속성이 아닌 속성(예: `#[async_trait]`, `#[nougat::gat]`)이 있으면 trait의 `async fn`, 반환 위치 `impl Trait`, generic associated type을 판정하지 않는다. 외부 매크로가 코드를 바꿀 수 있다.
 - 같은 이름의 로컬 정의나 import가 있으면 `std`로 보지 않는다.
 - `lib`, `bin`, `build.rs`에서 `mod` 트리를 따라간 파일만 본다. `tests`, `examples`, `benches`는 제외한다.
-- `Cargo.lock`이 있으면 `cargo metadata --locked`를 쓴다. 없으면 의존성 검사를 건너뛰고 알린다. 프로젝트 파일은 수정하지 않는다.
+- 의존성 하한은 `Cargo.lock`에 잠긴 버전을 그대로 믿지 않고, `Cargo.toml`이 허용하는 더 오래된 버전으로 낮출 수 있는지 먼저 본다.
+  - 소스와 edition의 하한에서 시작해, 쓰이는 의존성의 `rust-version`이 모두 X 이하가 되는 가장 작은 X를 찾는다. 해석은 Cargo의 `incompatible-rust-versions = "fallback"`에 맡긴다. 목표가 너무 낮으면 Cargo가 최신 버전으로 돌아가므로 한 번만 해석해서는 안 된다.
+  - 잠긴 버전의 하한이 이미 소스와 edition의 하한 이하면 결과가 바뀌지 않으므로 해석하지 않는다.
+  - 낮춰 본 결과는 잠긴 버전의 하한보다 낮거나 같을 때만 쓴다.
+  - 실패하면(오프라인, 1.84보다 오래된 Cargo 등) `Cargo.lock`의 버전을 쓰고 알린다. `Cargo.lock`도 쓸 수 없으면 의존성 검사를 건너뛰고 알린다.
+  - Cargo의 선택은 최적해가 아니다. 더 낮은 조합이 있어도 못 찾을 수 있다.
+- 프로젝트 파일은 수정하지 않는다. 해석은 임시 폴더에서 하고 네트워크를 쓸 수 있다.
 - 의존성은 기본 feature의 normal·build 의존성만 현재 호스트 기준으로 본다.
 - 파싱할 수 없는 파일은 경고하고 계속한다.
 
@@ -84,6 +90,7 @@ skipped: 4 cfg-gated items
 
 - 기능별로 한 줄만 보여준다. 첫 위치를 표시하고 나머지는 `(+N)`으로 묶는다.
 - 버전이 높은 순으로 정렬한다. 같은 버전의 의존성은 다른 근거 뒤에 한 줄로 묶는다.
+- 의존성의 위치는 낮춰 본 결과면 `Cargo.toml`, 잠긴 버전이면 `Cargo.lock`이다.
 - `--top <N>`으로 표시 개수를 정한다. 기본값은 10이다.
 - 종료 코드: 분석 성공은 0, 프로젝트를 읽지 못하면 0이 아닌 값.
 - 옵션은 `--manifest-path`(분석할 프로젝트의 `Cargo.toml` 경로, 기본은 현재 디렉터리에서 탐색)와 `--top` 두 개다.

@@ -25,7 +25,7 @@
 1. 크레이트 최상단의 `#![cfg_attr(docsrs, ...)]`: 크레이트 전체를 건너뛰지 않는다 (Task 2).
 2. 로컬 `mod std`, `use crate::x::LazyLock`: `std` API로 세지 않는다 (Task 3).
 3. 파일 하나가 파싱에 실패함: 경고하고 나머지를 분석한다 (Task 2).
-4. `Cargo.lock`이 낡았거나 오프라인임: 의존성만 건너뛰고 종료 코드 0 (Task 4).
+4. `Cargo.lock`이 낡았거나 오프라인임: 쓸 수 있는 쪽(낮춰 본 결과나 잠긴 버전)을 쓰고, 둘 다 없으면 의존성만 건너뛴다. 종료 코드 0 (Task 4, 8).
 5. virtual workspace의 `Cargo.toml`: 모든 멤버를 분석해 최댓값을 낸다 (Task 4).
 
 ## Plan Rulings
@@ -40,7 +40,7 @@
 - workspace 멤버의 `rust-version`은 사용자의 주장이지 근거가 아니므로 보고하지 않는다. 다른 멤버의 의존성일 때도 같다.
 - 실제로 쓰이는 의존성은 `cargo tree`로 고른다. `cargo metadata`의 그래프에는 dev-dependency나 다른 멤버만 켠 feature의 의존성도 들어 있어 하한을 높일 수 있다.
 - `required-features`가 있는 target은 분석하지 않는다.
-- 의존성 근거의 위치는 `Cargo.lock`으로 표시한다. 값이 현재 잠긴 버전에 달려 있기 때문이다.
+- 의존성 근거의 위치는 잠긴 버전이면 `Cargo.lock`, 낮춰 본 결과면 `Cargo.toml`로 표시한다 (Task 8).
 - `#[test]`, `#[bench]` 함수(`#[tokio::test]`처럼 경로가 `test`나 `bench`로 끝나는 속성 포함)는 제거하되 `skipped_cfg`에 넣지 않는다.
 - trait이나 그 항목에 내장 속성이 아닌 속성이 있으면 `async_fn_in_trait`, `return_position_impl_trait_in_trait`, `generic_associated_types`를 판정하지 않는다.
 
@@ -333,3 +333,35 @@ RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="-Z unstable-options --output-format json" \
 - [ ] **Step 6:** `README.md`에 사용법, 하한의 의미, `cargo install --force` 안내를 쓴다. Commit `"docs: add README"`
 - [ ] **Step 7:** 실제 크레이트 3개 이상에서 결과가 `cargo msrv find` 값 이하인지 확인한다. 넘으면 오탐이므로 실패 테스트를 추가하고 고친다.
 - [ ] **Step 8:** 남은 `table.yml`과 `toolchains.rs`를 commit `"ci: add table update workflow"`
+
+### Task 8: Relax dependency versions
+
+**Files:** Create `src/relax.rs`; modify `src/{project,lib}.rs`; test `tests/relax.rs`
+
+**Interfaces — Produces:**
+
+```rust
+// project.rs: load는 target과 edition만 읽고, 의존성은 소스를 본 뒤에 따로 본다.
+impl Project { pub fn add_dependencies(&mut self, floor: Option<&Version>); }
+```
+
+- 임시 폴더에 멤버별 manifest 사본과 빈 `lib.rs`를 만든다. target, `build`, `links`는 지우고(`proc-macro`는 유지), 상대 `path`는 멤버면 사본, 아니면 원래 절대 경로로 바꾼다. 나머지(rename, feature, target별 의존성, `[patch]`, workspace 상속)는 그대로 Cargo에 맡긴다.
+- 분석하는 패키지의 `rust-version`만 X로 바꾸고 다른 멤버의 것은 지운다. 그 뒤 `cargo generate-lockfile`을 실행하고, Task 4의 규칙으로 쓰이는 의존성을 고른다.
+- 시작값에서 되면 끝낸다. 안 되면 minor 단위로 이분 탐색한다. 모든 해석 결과는 `Cargo.toml`이 허용하는 조합이므로, 그중 하한이 가장 낮은 것을 쓴다.
+- Cargo를 실행하는 현재 디렉터리는 바꾸지 않는다. `.cargo/config.toml`과 툴체인 선택이 그대로 적용된다.
+
+- [ ] **Step 1: Write failing tests** (여러 버전을 담은 directory source를 써서 네트워크 없이 돈다)
+
+```rust
+fn relaxes_to_the_lowest_possible_version()  // too low a target falls back to the newest version
+fn relaxes_without_lockfile()
+fn stops_at_the_floor_of_the_code()
+fn keeps_lockfile_when_it_is_not_higher()
+fn falls_back_to_lockfile_with_warning()
+fn relaxes_every_kind_of_dependency()        // workspace, path, rename, feature, target, build
+fn modifies_nothing_in_the_project()
+```
+
+- [ ] **Step 2:** `cargo test -p cargo-msrv-floor --test relax` → FAIL
+- [ ] **Step 3:** 구현한다. README의 `Cargo.lock` 설명을 고친다.
+- [ ] **Step 4:** 같은 명령 → PASS. 이 저장소와 더 큰 프로젝트에서 시간을 잰다. commit `"feat: relax dependency versions before computing the floor"`
