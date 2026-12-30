@@ -50,12 +50,17 @@ impl Fixture {
         self
     }
 
-    /// Loads a project and checks that no file was created or changed.
+    /// Loads a project with relaxed dependencies.
     fn load(&self, manifest: &str) -> Project {
+        self.load_with(manifest, true)
+    }
+
+    /// Loads a project and checks that no file was created or changed.
+    fn load_with(&self, manifest: &str, relax: bool) -> Project {
         let before = snapshot(self.0.path());
         let mut project = load(Some(&self.path(manifest))).unwrap();
         let edition = project.findings.iter().map(|f| &f.version).max().cloned();
-        project.add_dependencies(edition.as_ref(), true);
+        project.add_dependencies(edition.as_ref(), relax);
         assert!(before == snapshot(self.0.path()), "files were modified");
         project
     }
@@ -358,6 +363,40 @@ fn analyzes_all_virtual_workspace_members() {
     let one = fixture.load("ws/a/Cargo.toml");
     assert_labels(&one, &[("edition 2021", "1.56.0")]);
     assert_eq!(one.targets.len(), 1);
+}
+
+/// Without a package, Cargo would select the default members.
+#[test]
+fn ignores_default_members_for_a_single_package() {
+    let fixture = Fixture::new(&[
+        (
+            "ws/Cargo.toml",
+            &package(
+                "root",
+                "[dependencies]\nold = { path = \"../old\" }\n\
+                 [workspace]\nmembers = [\"b\"]\ndefault-members = [\"b\"]",
+            ),
+        ),
+        (
+            "ws/b/Cargo.toml",
+            &package("b", "[dependencies]\nnew = { path = \"../../new\" }"),
+        ),
+        (
+            "old/Cargo.toml",
+            &external("old", "rust-version = \"1.60\""),
+        ),
+        (
+            "new/Cargo.toml",
+            &external("new", "rust-version = \"1.90\""),
+        ),
+    ])
+    .lock("ws/Cargo.toml");
+    for relax in [false, true] {
+        let root = fixture.load_with("ws/Cargo.toml", relax);
+        assert_labels(&root, &[("dependency old 0.1.0", "1.60.0")]);
+        let member = fixture.load_with("ws/b/Cargo.toml", relax);
+        assert_labels(&member, &[("dependency new 0.1.0", "1.90.0")]);
+    }
 }
 
 #[test]

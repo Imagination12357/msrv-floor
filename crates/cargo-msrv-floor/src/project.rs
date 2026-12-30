@@ -130,7 +130,7 @@ impl Project {
         if !lock.is_file() {
             bail!("Cargo.lock not found");
         }
-        dependency_floors(&self.manifest(), self.package.is_none(), &host()?, &lock)
+        dependency_floors(&self.manifest(), &host()?, &lock)
     }
 
     fn relaxed_dependencies(
@@ -141,7 +141,7 @@ impl Project {
         let host = host()?;
         let workspace = Workspace::copy(&self.metadata, self.package.as_deref())?;
         relax(&workspace, floor, limit, |manifest| {
-            dependency_floors(manifest, self.package.is_none(), &host, &self.manifest())
+            dependency_floors(manifest, &host, &self.manifest())
         })
     }
 }
@@ -190,12 +190,7 @@ fn edition_floor(package: &Package) -> Option<Finding> {
 ///
 /// Workspace members are left out: their `rust-version` is what the user
 /// claims, not evidence. The location is `source`, which determines the versions.
-fn dependency_floors(
-    manifest: &Path,
-    whole_workspace: bool,
-    host: &str,
-    source: &Path,
-) -> anyhow::Result<Vec<Finding>> {
+fn dependency_floors(manifest: &Path, host: &str, source: &Path) -> anyhow::Result<Vec<Finding>> {
     let metadata = MetadataCommand::new()
         .manifest_path(manifest)
         .other_options(["--locked", "--filter-platform", host].map(String::from))
@@ -205,7 +200,10 @@ fn dependency_floors(
         .iter()
         .map(|p| (p.name.to_string(), p.version.clone()))
         .collect();
-    let used = used_packages(manifest, whole_workspace, host, &members)?;
+    // A virtual workspace has no root.
+    let root = metadata.resolve.as_ref().and_then(|r| r.root.as_ref());
+    let package = root.map(|id| package_spec(&metadata[id]));
+    let used = used_packages(manifest, package.as_deref(), host, &members)?;
 
     let mut findings = Vec::new();
     for ((name, version), origins) in used {
@@ -250,15 +248,26 @@ fn origin(names: &BTreeSet<String>) -> String {
     }
 }
 
-/// Lists the packages in a normal build for `host` with default features. The
-/// value names the direct dependencies that need the package, and is empty if
-/// it is one itself. Direct means declared by any of the workspace `members`.
+/// Returns an argument for `--package` that only matches `package`.
+fn package_spec(package: &Package) -> String {
+    // Before Cargo 1.77, an id was not a valid argument.
+    match package.id.repr.contains(' ') {
+        true => format!("{}:{}", package.name, package.version),
+        false => package.id.repr.clone(),
+    }
+}
+
+/// Lists the packages in a normal build of `package`, or of the whole workspace,
+/// for `host` with default features.
+///
+/// The value names the direct dependencies that need the package, and is empty
+/// if it is one itself. Direct means declared by any of the workspace `members`.
 ///
 /// The graph in `cargo metadata` is not enough. It also contains dependencies
 /// that only dev-dependencies or other workspace members enable.
 fn used_packages(
     manifest: &Path,
-    whole_workspace: bool,
+    package: Option<&str>,
     host: &str,
     members: &BTreeSet<PackageKey>,
 ) -> anyhow::Result<BTreeMap<PackageKey, BTreeSet<String>>> {
@@ -268,9 +277,11 @@ fn used_packages(
         .args(["--prefix", "depth", "--format", "{p}", "--target", host])
         .arg("--manifest-path")
         .arg(manifest);
-    if whole_workspace {
-        command.arg("--workspace");
-    }
+    // Without either, Cargo selects the default members.
+    match package {
+        Some(package) => command.args(["--package", package]),
+        None => command.arg("--workspace"),
+    };
 
     // Cargo lists the dependencies of a package only once, so the lines have to
     // be joined into a graph first.
