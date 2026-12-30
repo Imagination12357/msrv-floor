@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
@@ -10,7 +12,7 @@ struct Fixture(TempDir);
 
 impl Fixture {
     /// `registry` lists the name, version, `rust-version` and dependencies of
-    /// each package.
+    /// each package. The `rust-version` can be empty.
     fn new(files: &[(&str, &str)], registry: &[(&str, &str, &str, &str)]) -> Self {
         let fixture = Fixture(tempfile::tempdir().unwrap());
         fixture.write(
@@ -20,11 +22,15 @@ impl Fixture {
         fs::create_dir(fixture.path("registry")).unwrap();
         for (name, version, rust_version, dependencies) in registry {
             let dir = format!("registry/{name}-{version}");
+            let rust_version = match *rust_version {
+                "" => String::new(),
+                version => format!("rust-version = \"{version}\"\n"),
+            };
             fixture.write(
                 &format!("{dir}/Cargo.toml"),
                 &format!(
                     "[package]\nname = \"{name}\"\nversion = \"{version}\"\nedition = \"2021\"\n\
-                     rust-version = \"{rust_version}\"\n[dependencies]\n{dependencies}"
+                     {rust_version}[dependencies]\n{dependencies}"
                 ),
             );
             fixture.write(
@@ -75,16 +81,28 @@ impl Fixture {
         self.run(dir, &["--relax-deps"], env)
     }
 
-    /// Runs the tool in `dir`. Checks that no file was created or changed.
+    /// Runs the tool in `dir`. Checks that it ends, and that no file was created
+    /// or changed.
     fn run(&self, dir: &str, args: &[&str], env: &[(&str, &Path)]) -> Output {
         let before = snapshot(self.0.path());
-        let output = Command::new(env!("CARGO_BIN_EXE_cargo-msrv-floor"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_cargo-msrv-floor"))
             .args(["msrv-floor", "--top", "99"])
             .args(args)
             .envs(env.iter().copied())
             .current_dir(self.path(dir))
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .unwrap();
+        let start = Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if start.elapsed() > Duration::from_secs(60) {
+                child.kill().unwrap();
+                panic!("the tool did not end");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let output = child.wait_with_output().unwrap();
         assert!(before == snapshot(self.0.path()), "files were modified");
         assert!(output.status.success());
         output
@@ -173,6 +191,34 @@ fn finds_patch_versions() {
             format!("{expected} dependency dep 1.0.0 Cargo.toml")
         );
     }
+}
+
+/// The old version of `a` needs a version of `b` with a `rust-version`, and the
+/// new one needs a version without any.
+#[test]
+fn ends_without_any_requirement() {
+    let manifest = |version: &str| {
+        let dependencies = format!(
+            "[dependencies]\nc = \"1\"\n\
+             [target.wasm32-unknown-unknown.dependencies]\na = \"{version}\""
+        );
+        package("p", &format!("edition = \"2021\"\n{dependencies}"))
+    };
+    let registry = [
+        ("a", "1.0.0", "1.56", "b = \"=1.1.0\""),
+        ("a", "1.1.0", "1.60", "b = \"=1.0.0\""),
+        ("b", "1.0.0", "", ""),
+        ("b", "1.1.0", "1.90", ""),
+        ("c", "1.0.0", "", "b = \"1\""),
+    ];
+    let fixture = Fixture::new(&[("p/Cargo.toml", &manifest("=1.0.0"))], &registry).lock();
+    fixture.write("p/Cargo.toml", &manifest("1"));
+    let locked = fixture.run("p", &[], &[]);
+    assert_eq!(
+        rows(&locked)[0],
+        "1.90 dependency b 1.1.0 (from c) Cargo.lock"
+    );
+    fixture.assert_rows("p", &["1.56 edition 2021 Cargo.toml"]);
 }
 
 /// Only one package can link to a native library.

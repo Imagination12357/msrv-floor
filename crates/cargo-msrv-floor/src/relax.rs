@@ -36,7 +36,10 @@ pub fn relax(
     }
     // Minor versions below `low` are too low. `high` is known to be possible.
     let mut low = start.minor;
-    while let Some(high) = highest(&best).into_iter().chain(limit).min().cloned() {
+    // Every step lowers `high`, raises `low` or ends the search. Without any
+    // requirement, there is nothing left to lower.
+    while let Some(needed) = highest(&best) {
+        let high = limit.map_or(needed, |limit| limit.min(needed)).clone();
         let target = if low < high.minor {
             // Stands for the last patch release.
             Version::new(1, low + (high.minor - low) / 2, u64::MAX)
