@@ -1,6 +1,6 @@
 //! Reads the targets, editions and dependencies of a project through Cargo.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -200,10 +200,15 @@ fn dependency_floors(
         .manifest_path(manifest)
         .other_options(["--locked", "--filter-platform", host].map(String::from))
         .exec()?;
-    let used = used_packages(manifest, whole_workspace, host)?;
+    let members: BTreeSet<PackageKey> = metadata
+        .workspace_packages()
+        .iter()
+        .map(|p| (p.name.to_string(), p.version.clone()))
+        .collect();
+    let used = used_packages(manifest, whole_workspace, host, &members)?;
 
     let mut findings = Vec::new();
-    for (name, version) in used {
+    for ((name, version), origins) in used {
         let mut matches = metadata
             .packages
             .iter()
@@ -219,7 +224,7 @@ fn dependency_floors(
         if let Some(rust_version) = &package.rust_version {
             findings.push(Finding {
                 version: rust_version.clone(),
-                label: format!("dependency {name} {version}"),
+                label: format!("dependency {name} {version}{}", origin(&origins)),
                 location: Location {
                     file: source.to_path_buf(),
                     line: None,
@@ -230,7 +235,24 @@ fn dependency_floors(
     Ok(findings)
 }
 
-/// Lists the packages in a normal build for `host` with default features.
+/// The name and version of a package.
+type PackageKey = (String, Version);
+
+/// Describes the direct dependencies that need an indirect one.
+fn origin(names: &BTreeSet<String>) -> String {
+    let Some(first) = names.first() else {
+        return String::new();
+    };
+    match names.len() - 1 {
+        0 => format!(" (from {first})"),
+        1 => format!(" (from {first} and 1 other)"),
+        others => format!(" (from {first} and {others} others)"),
+    }
+}
+
+/// Lists the packages in a normal build for `host` with default features. The
+/// value names the direct dependencies that need the package, and is empty if
+/// it is one itself. Direct means declared by any of the workspace `members`.
 ///
 /// The graph in `cargo metadata` is not enough. It also contains dependencies
 /// that only dev-dependencies or other workspace members enable.
@@ -238,27 +260,68 @@ fn used_packages(
     manifest: &Path,
     whole_workspace: bool,
     host: &str,
-) -> anyhow::Result<BTreeSet<(String, Version)>> {
+    members: &BTreeSet<PackageKey>,
+) -> anyhow::Result<BTreeMap<PackageKey, BTreeSet<String>>> {
     let mut command = cargo();
     command
         .args(["tree", "--locked", "--edges", "normal,build"])
-        .args(["--prefix", "none", "--format", "{p}", "--target", host])
+        .args(["--prefix", "depth", "--format", "{p}", "--target", host])
         .arg("--manifest-path")
         .arg(manifest);
     if whole_workspace {
         command.arg("--workspace");
     }
-    // Lines look like `name v1.2.3 (source) (*)`.
-    let packages = output(&mut command)?
-        .lines()
-        .filter_map(|line| {
-            let mut words = line.split_whitespace();
-            let name = words.next()?;
-            let version = words.next()?.strip_prefix('v')?;
-            Some((name.to_string(), Version::parse(version).ok()?))
-        })
+
+    // Cargo lists the dependencies of a package only once, so the lines have to
+    // be joined into a graph first.
+    let mut graph: BTreeMap<PackageKey, BTreeSet<PackageKey>> = BTreeMap::new();
+    let mut parents: Vec<PackageKey> = Vec::new();
+    for (depth, package) in output(&mut command)?.lines().filter_map(parse_tree_line) {
+        parents.truncate(depth);
+        if let Some(parent) = parents.last() {
+            let dependencies = graph.entry(parent.clone()).or_default();
+            dependencies.insert(package.clone());
+        }
+        graph.entry(package.clone()).or_default();
+        parents.push(package);
+    }
+
+    let direct: BTreeSet<&PackageKey> = graph
+        .iter()
+        .filter(|(package, _)| members.contains(*package))
+        .flat_map(|(_, dependencies)| dependencies)
         .collect();
-    Ok(packages)
+    let mut used: BTreeMap<PackageKey, BTreeSet<String>> = graph
+        .keys()
+        .map(|package| (package.clone(), BTreeSet::new()))
+        .collect();
+    for origin in direct.iter().filter(|package| !members.contains(**package)) {
+        let mut seen = BTreeSet::new();
+        let mut open = vec![*origin];
+        while let Some(package) = open.pop() {
+            if !seen.insert(package) {
+                continue;
+            }
+            open.extend(&graph[package]);
+            if !direct.contains(package) {
+                used.entry(package.clone())
+                    .or_default()
+                    .insert(origin.0.clone());
+            }
+        }
+    }
+    Ok(used)
+}
+
+/// Parses a line such as `2name v1.2.3 (source) (*)`, which starts with the depth.
+fn parse_tree_line(line: &str) -> Option<(usize, PackageKey)> {
+    let start = line.find(|c: char| !c.is_ascii_digit())?;
+    let (depth, package) = line.split_at(start);
+    let mut words = package.split_whitespace();
+    let name = words.next()?;
+    let version = words.next()?.strip_prefix('v')?;
+    let package = (name.to_string(), Version::parse(version).ok()?);
+    Some((depth.parse().ok()?, package))
 }
 
 fn host() -> anyhow::Result<String> {

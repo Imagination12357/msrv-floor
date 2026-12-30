@@ -170,7 +170,7 @@ fn reports_path_dependency_rust_version() {
         &project,
         &[
             ("dependency dep 0.1.0", "1.70.0"),
-            ("dependency deep 0.1.0", "1.71.1"),
+            ("dependency deep 0.1.0 (from dep)", "1.71.1"),
             ("dependency build 0.1.0", "1.72.0"),
         ],
     );
@@ -252,7 +252,7 @@ fn skips_dependency_of_unused_feature() {
     );
     assert_labels(
         &fixture.load("ws/b/Cargo.toml"),
-        &[("dependency extra 0.1.0", "1.90.0")],
+        &[("dependency extra 0.1.0 (from dep)", "1.90.0")],
     );
 }
 

@@ -256,6 +256,44 @@ fn explains_a_floor_set_by_dependencies() {
     );
 }
 
+/// The manifest does not name an indirect dependency, so the report says which
+/// of its dependencies need it.
+#[test]
+fn shows_where_indirect_dependencies_come_from() {
+    let registry = [
+        ("deep", "1.0.0", "1.64", ""),
+        ("middle", "1.0.0", "1.63", "deep = \"1\""),
+        ("one", "1.0.0", "1.62", "middle = \"1\""),
+        ("two", "1.0.0", "1.61", "middle = \"1\""),
+        ("three", "1.0.0", "1.60", "two = \"1\""),
+    ];
+    let member = package("member", "[dependencies]\nthree = \"1\"");
+    let fixture = Fixture::new(
+        &[
+            (
+                "p/Cargo.toml",
+                &package(
+                    "p",
+                    "[dependencies]\none = \"1\"\nmember = { path = \"member\" }\n[workspace]",
+                ),
+            ),
+            ("p/member/Cargo.toml", &member),
+        ],
+        &registry,
+    )
+    .lock();
+    fixture.assert_rows(
+        "p",
+        &[
+            "1.64 dependency deep 1.0.0 (from one and 1 other) Cargo.toml",
+            "1.63 dependency middle 1.0.0 (from one and 1 other) Cargo.toml",
+            "1.62 dependency one 1.0.0 Cargo.toml",
+            "1.61 dependency two 1.0.0 (from three) Cargo.toml",
+            "1.60 dependency three 1.0.0 Cargo.toml",
+        ],
+    );
+}
+
 /// Cargo also prints warnings and its progress.
 #[test]
 fn shows_only_the_error_of_cargo() {
