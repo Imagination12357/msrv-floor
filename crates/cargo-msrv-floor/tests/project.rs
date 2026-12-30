@@ -177,6 +177,21 @@ fn reads_what_changes_the_meaning_of_std_names() {
 }
 
 #[test]
+fn trusts_only_the_real_workspace_crates_of_std() {
+    let manifest = package(
+        "a",
+        r#"
+        [dependencies]
+        core = { package = "rustc-std-workspace-core", path = "../core" }
+        alloc = { package = "rustc-std-workspace-poly", path = "../poly" }
+        "#,
+    );
+    let fixture = Fixture::new(&[("a/Cargo.toml", &manifest)]);
+    let project = load(Some(&fixture.path("a/Cargo.toml"))).unwrap();
+    assert_eq!(project.packages[0].renamed_crates, ["alloc"]);
+}
+
+#[test]
 fn reports_path_dependency_rust_version() {
     let fixture = Fixture::new(&[
         (

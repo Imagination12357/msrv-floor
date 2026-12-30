@@ -155,15 +155,21 @@ fn find_manifest() -> anyhow::Result<PathBuf> {
         .with_context(|| format!("no Cargo.toml in {} or its parents", dir.display()))
 }
 
+/// Crates that belong to the standard library itself can depend on these, which
+/// only re-export the real ones.
+const STD_WORKSPACE_CRATES: [&str; 3] = [
+    "rustc-std-workspace-std",
+    "rustc-std-workspace-core",
+    "rustc-std-workspace-alloc",
+];
+
 fn source_package(package: &Package) -> SourcePackage {
     let targets: Vec<&Target> = package.targets.iter().filter(|t| is_built(t)).collect();
     let renamed_crates = package
         .dependencies
         .iter()
         .filter(|dependency| dependency.kind != DependencyKind::Development)
-        // Crates that belong to the standard library itself can depend on these,
-        // which only re-export the real ones.
-        .filter(|dependency| !dependency.name.starts_with("rustc-std-workspace-"))
+        .filter(|dependency| !STD_WORKSPACE_CRATES.contains(&dependency.name.as_str()))
         .map(|dependency| dependency.rename.as_ref().unwrap_or(&dependency.name))
         .filter(|name| STD_CRATES.contains(&name.as_str()))
         .cloned()
