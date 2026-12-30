@@ -348,7 +348,7 @@ impl Project { pub fn add_dependencies(&mut self, floor: Option<&Version>, relax
 
 - 기본은 `Cargo.lock`의 버전이다. 아래 내용은 `--relax-deps`를 줄 때만 적용한다. 하한 아래의 안내와 `(from ...)` 표시는 설계 6절을 따른다.
 
-- 임시 폴더에 멤버별 manifest 사본과 빈 `lib.rs`를 만든다. target, `build`, `links`는 지우고(`proc-macro`는 유지), 상대 `path`는 멤버면 사본, 아니면 원래 절대 경로로 바꾼다. 나머지(rename, feature, target별 의존성, `[patch]`, workspace 상속)는 그대로 Cargo에 맡긴다.
+- 임시 폴더에 멤버별 manifest 사본과 빈 `lib.rs`를 만든다. target과 `build`는 지우고(`proc-macro`는 유지), `links`가 있으면 빈 `build.rs`를 둔다. 같은 네이티브 라이브러리를 쓰는 의존성을 고르지 않게 하기 위해서다. 상대 `path`는 멤버면 사본, 아니면 원래 절대 경로로 바꾼다. 나머지(rename, feature, target별 의존성, `[patch]`, workspace 상속)는 그대로 Cargo에 맡긴다.
 - 분석하는 패키지의 `rust-version`만 X로 바꾸고 다른 멤버의 것은 지운다. 그 뒤 `cargo generate-lockfile`을 실행하고, Task 4의 규칙으로 쓰이는 의존성을 고른다.
 - 시작값에서 되면 끝낸다. 안 되면 minor 단위로 이분 탐색하고, 이때 목표는 그 minor의 마지막 patch로 본다. 가장 낮은 minor를 찾으면 patch를 하나씩 낮춰 본다. 모든 해석 결과는 `Cargo.toml`이 허용하는 조합이므로, 그중 하한이 가장 낮은 것을 쓴다.
 - Cargo를 실행하는 현재 디렉터리는 바꾸지 않는다. `.cargo/config.toml`과 툴체인 선택이 그대로 적용된다.

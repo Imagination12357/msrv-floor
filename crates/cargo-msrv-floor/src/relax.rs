@@ -167,6 +167,7 @@ impl Workspace {
                 }
                 fs::create_dir_all(&member.dir)?;
                 fs::write(member.dir.join("lib.rs"), "")?;
+                fs::write(member.dir.join("build.rs"), "")?;
             }
             fs::write(member.dir.join("Cargo.toml"), toml::to_string(&manifest)?)?;
         }
@@ -228,22 +229,21 @@ fn dependency_tables(manifest: &mut Table) -> Vec<&mut Table> {
     tables
 }
 
-/// Removes what needs source files, and the claimed `rust-version`.
+/// Removes what needs source files, and the claimed `rust-version`. A build script
+/// is only needed for `links`, which Cargo allows once per native library.
 fn strip(manifest: &mut Table) -> anyhow::Result<()> {
     let package = manifest
         .get_mut("package")
         .and_then(Value::as_table_mut)
         .context("manifest without a package")?;
-    for key in [
-        "default-run",
-        "links",
-        "readme",
-        "rust-version",
-        "workspace",
-    ] {
+    for key in ["default-run", "readme", "rust-version", "workspace"] {
         package.remove(key);
     }
-    package.insert("build".to_string(), false.into());
+    let build = match package.contains_key("links") {
+        true => "build.rs".into(),
+        false => false.into(),
+    };
+    package.insert("build".to_string(), build);
 
     let mut lib = Table::new();
     lib.insert("path".to_string(), "lib.rs".into());

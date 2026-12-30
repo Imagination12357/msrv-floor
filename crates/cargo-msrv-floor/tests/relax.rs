@@ -175,6 +175,31 @@ fn finds_patch_versions() {
     }
 }
 
+/// Only one package can link to a native library.
+#[test]
+fn respects_native_libraries() {
+    let native = "links = \"native\"\nbuild = \"build.rs\"\n";
+    let old = format!(
+        "[package]\nname = \"dep\"\nversion = \"1.0.0\"\nrust-version = \"1.60\"\n{native}"
+    );
+    let manifest = package("p", &format!("{native}[dependencies]\ndep = \"1\""));
+    let fixture = Fixture::new(
+        &[
+            ("p/Cargo.toml", &manifest),
+            ("p/build.rs", "fn main() {}"),
+            ("registry/dep-1.0.0/Cargo.toml", &old),
+            ("registry/dep-1.0.0/build.rs", "fn main() {}"),
+        ],
+        &[
+            ("dep", "1.0.0", "1.60", ""),
+            ("dep", "1.1.0", "1.70", ""),
+            ("dep", "1.2.0", "1.90", ""),
+        ],
+    )
+    .lock();
+    fixture.assert_rows("p", &["1.70 dependency dep 1.1.0 Cargo.toml"]);
+}
+
 #[test]
 fn respects_version_requirements() {
     let manifest = package("p", "[dependencies]\ndep = \"1.1\"");
