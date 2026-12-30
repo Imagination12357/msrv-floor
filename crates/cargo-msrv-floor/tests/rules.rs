@@ -170,6 +170,16 @@ fn reports_only_type_of_associated_function() {
     );
 }
 
+/// They say nothing about the floor.
+#[test]
+fn ignores_apis_of_the_first_version() {
+    assert_apis("use std::thread;", &[]);
+    assert_apis(
+        "fn f() { std::thread::scope(g); }",
+        &[("std::thread::scope", 1)],
+    );
+}
+
 #[test]
 fn matches_through_use_alias() {
     assert_apis(

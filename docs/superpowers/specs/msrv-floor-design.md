@@ -52,7 +52,7 @@ Rust 프로젝트의 MSRV **하한**을 컴파일 없이 빠르게 추린다. �
 | 근거 | 방법 |
 |---|---|
 | 문법 기능 | 도구에 작성한 감지 규칙 + 표의 버전 |
-| `std`·`core`·`alloc` API | 명시된 경로와 `use`로 확인되는 경로만. `Type::function` 같은 연관 함수와 상수는 제외 |
+| `std`·`core`·`alloc` API | 명시된 경로와 `use`로 확인되는 경로만. `Type::function` 같은 연관 함수와 상수, 1.0.0부터 있던 API는 제외 |
 | `edition` | `Cargo.toml` (workspace 상속 포함) |
 | 의존성 `rust-version` | `Cargo.toml`이 허용하는 더 오래된 버전으로 낮춰 본 뒤 `cargo metadata` |
 

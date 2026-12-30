@@ -24,7 +24,7 @@ floor: >= 1.85   (table: Rust 1.101.0)
 1.85  dependency clap 4.6.10 and 14 more            Cargo.lock
 1.83  dependency icu_collections 2.1.1 and 10 more  Cargo.lock
 
-... 34 more (use --top to show more)
+... 26 more (use --top to show more)
 skipped: 2 cfg-gated items
 ```
 

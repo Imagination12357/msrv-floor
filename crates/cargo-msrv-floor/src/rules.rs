@@ -85,7 +85,8 @@ impl Scanner<'_> {
                 newest = Some((version, prefix));
             }
         }
-        if let Some((version, label)) = newest {
+        // Every Rust has the APIs of 1.0.0.
+        if let Some((version, label)) = newest.filter(|(v, _)| **v > Version::new(1, 0, 0)) {
             self.report(version, &label, span);
         }
     }
