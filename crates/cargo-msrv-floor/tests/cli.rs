@@ -96,8 +96,7 @@ fn cli_exits_nonzero_for_missing_manifest() {
 
 #[test]
 fn cli_help_starts_with_project_description() {
-    let agents = include_str!("../../../AGENTS.md");
-    let description = agents.lines().find_map(|l| l.strip_prefix("> ")).unwrap();
+    let description = env!("CARGO_PKG_DESCRIPTION");
     let output = run(Path::new("."), &["--help"]);
     assert!(output.status.success());
     assert_eq!(stdout(&output).lines().next(), Some(description));

@@ -12,6 +12,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Check that every copy of the project description is the same
+        run: |
+          description=$(sed -n 's/^> //p' AGENTS.md)
+          test -n "$description"
+          grep -Fxq -- "$description" README.md
+          grep -Fxq -- "description = \"$description\"" crates/cargo-msrv-floor/Cargo.toml
       - run: rustup toolchain install stable --profile minimal --component clippy
       - run: rustup default stable
       - run: cargo test --locked
