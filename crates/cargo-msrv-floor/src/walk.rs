@@ -13,7 +13,7 @@ use syn::{
     Attribute, Block, Expr, ExprArray, ExprCall, ExprClosure, ExprMatch, ExprMethodCall,
     ExprStruct, ExprTuple, FieldsNamed, FieldsUnnamed, FnArg, ForeignItem, GenericParam, Generics,
     ImplItem, Item, ItemEnum, ItemExternCrate, ItemForeignMod, ItemImpl, ItemMod, ItemTrait,
-    ItemUse, Lit, Meta, Pat, PatStruct, Signature, Stmt, TraitItem, TypeFnPtr,
+    ItemUse, Lit, Meta, Pat, PatStruct, Signature, Stmt, Token, TraitItem, TypeFnPtr,
 };
 
 use crate::rules::{ImportKind, imports, renamed_std_crates};
@@ -86,8 +86,7 @@ fn walk_package(package: &SourcePackage, walk: &mut Walk, seen: &mut HashSet<Pat
                 continue;
             }
         };
-        // A file-level `cfg_attr` rarely gates code, so it does not hide the file.
-        if ast.attrs.iter().any(|attr| attr.path().is_ident("cfg")) {
+        if ast.attrs.iter().any(|attr| gates_file(&attr.meta)) {
             walk.skipped_cfg += 1;
             continue;
         }
@@ -458,6 +457,18 @@ fn retain<T, P: Default>(list: &mut Punctuated<T, P>, mut keep: impl FnMut(&T) -
         .into_pairs()
         .filter(|pair| keep(pair.value()))
         .collect();
+}
+
+/// Returns whether an inner attribute can remove the whole file. A `cfg_attr`
+/// usually adds something else, such as `feature` or `doc(cfg(..))`.
+fn gates_file(meta: &Meta) -> bool {
+    match meta {
+        Meta::List(list) if list.path.is_ident("cfg_attr") => list
+            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            // The first one is the condition.
+            .map_or(true, |metas| metas.iter().skip(1).any(gates_file)),
+        _ => meta.path().is_ident("cfg"),
+    }
 }
 
 /// Matches `#[test]`, `#[bench]` and external ones such as `#[tokio::test]`.

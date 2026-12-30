@@ -65,6 +65,26 @@ fn skips_file_with_inner_cfg() {
     assert_eq!(walk.skipped_cfg, 1);
 }
 
+/// Other attributes in a `cfg_attr` leave the file in place.
+#[test]
+fn skips_file_with_inner_cfg_attr_that_adds_cfg() {
+    for (attrs, skipped) in [
+        ("#![cfg_attr(all(), cfg(any()))]", true),
+        ("#![cfg_attr(a, allow(x), cfg_attr(b, cfg(c)))]", true),
+        ("#![cfg_attr(docsrs, doc(cfg(x)))]", false),
+        ("#![cfg_attr(cfg, doc = \"cfg(x)\", feature(x))]", false),
+    ] {
+        let source = format!("{attrs} mod b;");
+        let (dir, walk) = walk_files(&[("lib.rs", "mod a;"), ("a.rs", &source), ("a/b.rs", "")]);
+        let expected: &[&str] = match skipped {
+            true => &["lib.rs"],
+            false => &["lib.rs", "a.rs", "a/b.rs"],
+        };
+        assert_files(&dir, &walk, expected);
+        assert_eq!(walk.skipped_cfg, usize::from(skipped), "{attrs}");
+    }
+}
+
 #[test]
 fn resolves_mod_rs_and_path_attr() {
     let (dir, walk) = walk_files(&[

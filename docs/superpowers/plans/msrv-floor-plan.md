@@ -32,7 +32,7 @@
 
 설계 문서에 없어 계획에서 정한 것:
 
-- 파일 최상단의 `#![cfg_attr]`는 무시하고, `#![cfg]`는 그 파일을 건너뛴다.
+- 파일 최상단의 `#![cfg]`나, `#![cfg_attr(.., cfg(..))]`처럼 `cfg`를 붙이는 `cfg_attr`는 그 파일을 건너뛴다. 다른 `#![cfg_attr]`는 무시한다.
 - glob import(`use std::sync::*`)로 들어온 이름은 판정하지 않는다.
 - crate root의 `extern crate std as core;`처럼 `std`·`core`·`alloc` 이름을 바꾸면(`cfg`가 붙어도) 그 이름의 경로를 크레이트 전체에서 판정하지 않는다. `extern crate core as std;`는 하한을 높일 수 없으므로 예외다.
 - 근거가 없으면 `floor: no requirement found`를 출력한다.
