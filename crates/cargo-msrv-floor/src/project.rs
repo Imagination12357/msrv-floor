@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, bail};
-use cargo_metadata::{DependencyKind, Edition, Metadata, MetadataCommand};
+use cargo_metadata::{Dependency, DependencyKind, Edition, Metadata, MetadataCommand};
 use cargo_metadata::{Package, Target, TargetKind};
 
 use crate::relax::{Workspace, relax};
@@ -175,9 +175,8 @@ fn source_package(package: &Package) -> SourcePackage {
         .collect();
     let renamed_crates = dependencies()
         .filter(|dependency| !STD_WORKSPACE_CRATES.contains(&dependency.name.as_str()))
-        .map(|dependency| dependency.rename.as_ref().unwrap_or(&dependency.name))
+        .map(crate_name)
         .filter(|name| STD_CRATES.contains(&name.as_str()))
-        .cloned()
         .collect();
     SourcePackage {
         edition_2015: targets.iter().any(|t| t.edition == Edition::E2015),
@@ -185,6 +184,18 @@ fn source_package(package: &Package) -> SourcePackage {
         rustversion_crates,
         targets: targets.iter().map(|t| t.src_path.clone().into()).collect(),
     }
+}
+
+/// Returns the name of a dependency in the code. The library of a package can
+/// have another name than the package, which is only visible for a path.
+fn crate_name(dependency: &Dependency) -> String {
+    let library = || {
+        let manifest = dependency.path.as_ref()?.join("Cargo.toml");
+        let manifest: toml::Table = fs::read_to_string(manifest).ok()?.parse().ok()?;
+        Some(manifest.get("lib")?.get("name")?.as_str()?.to_string())
+    };
+    let renamed = dependency.rename.clone().or_else(library);
+    renamed.unwrap_or_else(|| dependency.name.clone())
 }
 
 /// Returns whether a plain `cargo build` compiles this target.

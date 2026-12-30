@@ -176,6 +176,38 @@ fn reads_what_changes_the_meaning_of_std_names() {
     assert!(!b.edition_2015);
 }
 
+/// Code uses the name of the library, unless the dependency is renamed.
+#[test]
+fn reads_library_names_of_path_dependencies() {
+    let manifest = package(
+        "a",
+        r#"
+        [dependencies]
+        poly = { path = "../poly" }
+        other = { package = "std-like", path = "../std-like" }
+        alloc = { path = "../alloc" }
+        missing = { path = "../missing" }
+        "#,
+    );
+    let fixture = Fixture::new(&[
+        ("a/Cargo.toml", &manifest),
+        (
+            "poly/Cargo.toml",
+            &external("poly", "[lib]\nname = \"core\""),
+        ),
+        (
+            "std-like/Cargo.toml",
+            &external("std-like", "[lib]\nname = \"std\""),
+        ),
+        (
+            "alloc/Cargo.toml",
+            &external("alloc", "[lib]\nname = \"my_alloc\""),
+        ),
+    ]);
+    let project = load(Some(&fixture.path("a/Cargo.toml"))).unwrap();
+    assert_eq!(project.packages[0].renamed_crates, ["core"]);
+}
+
 #[test]
 fn reads_other_names_of_rustversion() {
     let manifest = package(
