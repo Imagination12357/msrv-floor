@@ -252,7 +252,7 @@ pub fn analyze(manifest_path: Option<&Path>, table: &Table) -> anyhow::Result<An
 fn render(a: &Analysis, table_rust: &Version, top: usize) -> String;
 ```
 
-같은 label은 한 줄로 묶고 (파일, 줄)이 가장 앞선 위치를 보여준다. 버전 내림차순, 같으면 label 순이다. 항목 버전은 `1.80`처럼 0인 patch를 생략한다. 경로는 `root` 상대 경로다. 경고는 stderr로 보낸다.
+같은 label은 한 줄로 묶고 (파일, 줄)이 가장 앞선 위치를 보여준다. 버전 내림차순이다. 같은 버전에서는 소스와 edition 근거를 label 순으로 먼저 보여주고, 의존성은 `dependency clap 4.6.10 and 11 more`처럼 마지막에 한 줄로 묶는다. 항목 버전은 `1.80`처럼 0인 patch를 생략한다. 경로는 `root` 상대 경로다. 경고는 stderr로 보낸다.
 
 - [ ] **Step 1: Write failing tests**
 
@@ -304,7 +304,7 @@ fn lists_new_features_without_rule()
 
 - [ ] **Step 2:** `cargo test -p table-gen` → FAIL
 - [ ] **Step 3:** `rustdoc-types`로 구현한다.
-- [ ] **Step 4:** 같은 명령 → PASS
+- [ ] **Step 4:** 같은 명령 → PASS, commit `"feat: add table generator"`
 - [ ] **Step 5:** `rust-src`의 `library/`에서 JSON을 만든다.
 
 ```bash
@@ -320,7 +320,7 @@ RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="-Z unstable-options --output-format json" \
 
 `backtrace` submodule이 있어야 한다. `std.json`은 `target/x86_64-unknown-linux-gnu/doc/`, 나머지는 `target/core-alloc/x86_64-unknown-linux-gnu/doc/`에 생긴다.
 
-- [ ] **Step 6:** `table.toml`을 생성한다. `std::sync::LazyLock`이 1.80.0, `std::sync::OnceLock`이 1.70.0, `let_else`가 1.65.0인지 확인한 뒤 commit `"feat: add table generator and initial table"`
+- [ ] **Step 6:** `table.toml`을 생성한다. `std::sync::LazyLock`이 1.80.0, `std::sync::OnceLock`이 1.70.0, `let_else`가 1.65.0인지 확인한 뒤 commit `"feat: generate initial table"`
 
 ### Task 7: Automation and acceptance
 

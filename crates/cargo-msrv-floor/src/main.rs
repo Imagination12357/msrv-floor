@@ -35,7 +35,7 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Formats the floor and the `top` highest requirements, one line per label.
+/// Formats the floor and the `top` highest requirements.
 fn render(analysis: &Analysis, table_rust: &Version, top: usize) -> String {
     let rows = rows(analysis);
     let mut sections = vec![match rows.first() {
@@ -85,16 +85,18 @@ fn render(analysis: &Analysis, table_rust: &Version, top: usize) -> String {
     sections.join("\n\n") + "\n"
 }
 
-/// All findings with the same label.
+/// All findings with the same label, or all dependencies with the same version.
+#[derive(Clone)]
 struct Row<'a> {
     version: &'a Version,
-    label: &'a str,
+    label: String,
     /// The first file and line.
     first: (String, Option<u32>),
     count: usize,
 }
 
-/// Groups the findings, highest version first.
+/// Groups the findings, highest version first. Within a version, dependencies
+/// come last and share one row, so that they do not hide the other evidence.
 fn rows(analysis: &Analysis) -> Vec<Row<'_>> {
     let mut groups: HashMap<&str, Row> = HashMap::new();
     for Finding {
@@ -115,14 +117,31 @@ fn rows(analysis: &Analysis) -> Vec<Row<'_>> {
             })
             .or_insert(Row {
                 version,
-                label,
+                label: label.clone(),
                 first,
                 count: 1,
             });
     }
     let mut rows: Vec<Row> = groups.into_values().collect();
-    rows.sort_by(|a, b| b.version.cmp(a.version).then(a.label.cmp(b.label)));
-    rows
+    rows.sort_by(|a, b| {
+        let key = |row: &Row| (is_dependency(row), row.label.clone());
+        b.version.cmp(a.version).then_with(|| key(a).cmp(&key(b)))
+    });
+
+    let mut grouped = Vec::new();
+    for rows in rows.chunk_by(|a, b| a.version == b.version && is_dependency(a) && is_dependency(b))
+    {
+        let mut row = rows[0].clone();
+        if rows.len() > 1 {
+            row.label += &format!(" and {} more", rows.len() - 1);
+        }
+        grouped.push(row);
+    }
+    grouped
+}
+
+fn is_dependency(row: &Row) -> bool {
+    row.label.starts_with("dependency ")
 }
 
 /// Returns the path relative to `root` with `/` separators, or the full path if
@@ -236,6 +255,32 @@ mod tests {
              1.71.1  dependency x 1.0.0  Cargo.lock\n\
              1.56    edition 2021        Cargo.toml\n\n\
              skipped: 1 cfg-gated item\n"
+        );
+    }
+
+    #[test]
+    fn groups_dependencies_after_other_evidence() {
+        let lock = "Cargo.lock";
+        let analysis = analysis(
+            0,
+            &[
+                ("1.85.0", "dependency clap 4.6.10", lock, None),
+                ("1.85.0", "dependency toml 1.2.3", lock, None),
+                ("1.85.0", "dependency clap_lex 1.1.2", lock, None),
+                ("1.85.0", "edition 2024", "Cargo.toml", None),
+                ("1.70.0", "dependency a 0.1.0", lock, None),
+                ("1.65.0", "let-else", "src/a.rs", Some(1)),
+                ("1.60.0", "dependency b 0.1.0", lock, None),
+                ("1.60.0", "dependency c 0.1.0", lock, None),
+            ],
+        );
+        assert_eq!(
+            render(&analysis, &table_rust(), 3),
+            "floor: >= 1.85   (table: Rust 1.99.0)\n\n\
+             1.85  edition 2024                       Cargo.toml\n\
+             1.85  dependency clap 4.6.10 and 2 more  Cargo.lock\n\
+             1.70  dependency a 0.1.0                 Cargo.lock\n\n\
+             ... 2 more (use --top to show more)\n"
         );
     }
 
