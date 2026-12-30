@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::mem;
 
-use proc_macro2::Span;
+use proc_macro2::{LineColumn, Span};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
@@ -17,7 +17,7 @@ use syn::{
     TraitItemFn, TypeImplTrait, UseTree,
 };
 
-use crate::walk::SourceFile;
+use crate::walk::{SourceFile, brace_position};
 use crate::{Finding, Location, Table, Version};
 
 /// Table names of the language features that `scan` can detect.
@@ -37,7 +37,7 @@ pub fn scan(file: &SourceFile, table: &Table) -> Vec<Finding> {
         file,
         table,
         findings: Vec::new(),
-        scopes: vec![Scope::new(file.ast.items.iter())],
+        scopes: vec![Scope::with_removed(file.ast.items.iter(), file, None)],
     };
     scanner.visit_file(&file.ast);
     scanner.findings
@@ -137,29 +137,50 @@ impl Scanner<'_> {
     fn resolve_name(&self, name: &str, depth: usize, fuel: usize) -> Option<Vec<String>> {
         let fuel = fuel.checked_sub(1)?;
         let mut passed_glob = false;
+        // What the name means in builds with the removed items.
+        let mut gated: Vec<Vec<String>> = Vec::new();
+        let is_certain = |target: &[String], gated: &[Vec<String>]| {
+            gated.iter().all(|g| is_same_item(target, g))
+        };
         for (index, scope) in self.scopes[..depth].iter().enumerate().rev() {
             if let Some(bindings) = scope.names.get(name) {
                 if passed_glob {
                     // The glob may have brought in another item with this name.
                     return None;
                 }
-                let mut targets = bindings.iter().map(|binding| match binding {
-                    Binding::Other => None,
-                    // `use std;` does not refer to itself.
-                    Binding::Import(path) if path.names[0] == name => {
-                        self.resolve_import(path, index, fuel)
-                    }
-                    Binding::Import(path) => self.resolve_import(path, index + 1, fuel),
-                });
+                let mut targets = bindings
+                    .iter()
+                    .map(|binding| self.resolve_binding(binding, name, index, fuel));
                 let target = targets.next()??;
-                return targets
-                    .all(|other| other.as_ref() == Some(&target))
-                    .then_some(target);
+                let agree = targets.all(|other| other.as_ref() == Some(&target));
+                return (agree && is_certain(&target, &gated)).then_some(target);
+            }
+            for binding in scope.removed.get(name).into_iter().flatten() {
+                gated.push(self.resolve_binding(binding, name, index, fuel)?);
             }
             passed_glob |= scope.has_glob;
         }
         let hidden = passed_glob && self.file.glob_crates.iter().any(|hidden| hidden == name);
-        (self.is_std_crate(name) && !hidden).then(|| vec![name.to_string()])
+        let target = vec![name.to_string()];
+        (self.is_std_crate(name) && !hidden && is_certain(&target, &gated)).then_some(target)
+    }
+
+    /// Returns the full path of what `name` stands for in the scope at `index`.
+    fn resolve_binding(
+        &self,
+        binding: &Binding,
+        name: &str,
+        index: usize,
+        fuel: usize,
+    ) -> Option<Vec<String>> {
+        match binding {
+            Binding::Other => None,
+            // `use std;` does not refer to itself.
+            Binding::Import(path) if path.names[0] == name => {
+                self.resolve_import(path, index, fuel)
+            }
+            Binding::Import(path) => self.resolve_import(path, index + 1, fuel),
+        }
     }
 
     fn is_std_crate(&self, name: &str) -> bool {
@@ -233,9 +254,11 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
     fn visit_attribute(&mut self, _: &'ast Attribute) {}
 
     fn visit_item_mod(&mut self, node: &'ast ItemMod) {
-        if let Some((_, items)) = &node.content {
+        if let Some((brace, items)) = &node.content {
+            let brace = brace_position(&brace.span);
             // A module does not see the names of its parent.
-            let outer = mem::replace(&mut self.scopes, vec![Scope::new(items.iter())]);
+            let scope = Scope::with_removed(items.iter(), self.file, brace);
+            let outer = mem::replace(&mut self.scopes, vec![scope]);
             visit::visit_item_mod(self, node);
             self.scopes = outer;
         }
@@ -246,7 +269,9 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             Stmt::Item(item) => Some(item),
             _ => None,
         });
-        self.with_scope(Scope::new(items), |this| visit::visit_block(this, node));
+        let brace = brace_position(&node.brace_token.span);
+        let scope = Scope::with_removed(items, self.file, brace);
+        self.with_scope(scope, |this| visit::visit_block(this, node));
     }
 
     fn visit_item_use(&mut self, node: &'ast ItemUse) {
@@ -341,6 +366,13 @@ impl NamePath {
     }
 }
 
+/// Returns whether `path` leads to the same item as `other`, or to a `std` item
+/// from `core` or `alloc`, which reached `std` no later.
+fn is_same_item(path: &[String], other: &[String]) -> bool {
+    path == other
+        || path[0] == "std" && STD_CRATES.contains(&other[0].as_str()) && path[1..] == other[1..]
+}
+
 fn name(ident: &Ident) -> String {
     ident.unraw().to_string()
 }
@@ -356,6 +388,9 @@ enum Binding {
 #[derive(Default)]
 struct Scope {
     names: HashMap<String, Vec<Binding>>,
+    /// Names of removed items that nothing else in this scope has.
+    removed: HashMap<String, Vec<Binding>>,
+    /// Whether there is a glob import, possibly a removed one.
     has_glob: bool,
 }
 
@@ -392,6 +427,25 @@ impl Scope {
                 Item::Union(item) => scope.add(name(&item.ident), Binding::Other),
                 _ => {}
             }
+        }
+        scope
+    }
+
+    /// Adds the names of the items that were removed next to `items`.
+    fn with_removed<'a>(
+        items: impl Iterator<Item = &'a Item>,
+        file: &SourceFile,
+        brace: Option<LineColumn>,
+    ) -> Self {
+        let mut scope = Scope::new(items);
+        if let Some(removed) = file.removed.get(&brace) {
+            let removed = Scope::new(removed.iter());
+            scope.has_glob |= removed.has_glob;
+            scope.removed = removed.names;
+            // Two items with one name cannot exist in the same build.
+            scope
+                .removed
+                .retain(|name, _| !scope.names.contains_key(name));
         }
         scope
     }

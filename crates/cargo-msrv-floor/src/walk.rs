@@ -1,10 +1,11 @@
 //! Collects the source files of a crate by following its `mod` tree.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::mem;
 use std::path::{Path, PathBuf};
 
+use proc_macro2::{LineColumn, extra::DelimSpan};
 use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
@@ -36,12 +37,22 @@ pub struct SourceFile {
     pub path: PathBuf,
     /// The parsed file without cfg-gated nodes and test functions.
     pub ast: syn::File,
+    /// The gated items that were removed from each module and block.
+    pub removed: RemovedItems,
     /// Names among `std`, `core` and `alloc` that may refer to something else.
     pub renamed_crates: Vec<String>,
     /// Those that may do so where a glob import is in scope.
     pub glob_crates: Vec<String>,
     /// Whether the package uses edition 2015.
     pub edition_2015: bool,
+}
+
+/// Lists items by the position of the opening brace around them, which is `None`
+/// for the file itself.
+pub type RemovedItems = HashMap<Option<LineColumn>, Vec<Item>>;
+
+pub(crate) fn brace_position(brace: &DelimSpan) -> Option<LineColumn> {
+    Some(brace.open().start())
 }
 
 pub struct Walk {
@@ -116,7 +127,7 @@ fn walk_package(package: &SourcePackage, walk: &mut Walk, seen: &mut HashSet<Pat
             scope,
             rustversion: RustversionNames::find(&ast, &package.rustversion_crates),
             skipped_cfg: 0,
-            renamed_crates: Vec::new(),
+            removed: RemovedItems::new(),
             modules: Vec::new(),
             warnings: Vec::new(),
         };
@@ -125,17 +136,18 @@ fn walk_package(package: &SourcePackage, walk: &mut Walk, seen: &mut HashSet<Pat
         walk.warnings.append(&mut cleaner.warnings);
         queue.extend(cleaner.modules);
         walk.files.push(SourceFile {
-            renamed_crates: cleaner.renamed_crates,
+            renamed_crates: Vec::new(),
+            removed: cleaner.removed,
             glob_crates: Vec::new(),
             edition_2015: package.edition_2015,
             path,
             ast,
         });
     }
+    renamed_crates.sort();
+    renamed_crates.dedup();
     for file in &mut walk.files[first_file..] {
-        file.renamed_crates.extend_from_slice(&renamed_crates);
-        file.renamed_crates.sort();
-        file.renamed_crates.dedup();
+        file.renamed_crates.clone_from(&renamed_crates);
         file.glob_crates.clone_from(&glob_crates);
     }
 }
@@ -267,8 +279,7 @@ struct Cleaner<'a> {
     scope: Scope,
     rustversion: RustversionNames,
     skipped_cfg: usize,
-    /// Names of standard library crates that removed items give to something else.
-    renamed_crates: Vec<String>,
+    removed: RemovedItems,
     modules: Vec<ModuleFile>,
     warnings: Vec<String>,
 }
@@ -308,19 +319,19 @@ impl Cleaner<'_> {
         !gated
     }
 
-    fn keep_item(&mut self, item: &Item) -> bool {
+    /// `scope` is the position of the brace around the item.
+    fn keep_item(&mut self, item: &Item, scope: Option<LineColumn>) -> bool {
         if !self.keep(item_attrs(item)) {
-            self.renamed_crates
-                .extend(renamed_std_crates([item].into_iter()));
+            self.removed.entry(scope).or_default().push(item.clone());
             return false;
         }
         !matches!(item, Item::Fn(f) if is_test(&f.attrs))
     }
 
-    fn keep_stmt(&mut self, stmt: &Stmt) -> bool {
+    fn keep_stmt(&mut self, stmt: &Stmt, scope: Option<LineColumn>) -> bool {
         match stmt {
             Stmt::Local(local) => self.keep(&local.attrs),
-            Stmt::Item(item) => self.keep_item(item),
+            Stmt::Item(item) => self.keep_item(item, scope),
             Stmt::Expr(expr, _) => self.keep_expr(expr),
             Stmt::Macro(mac) => self.keep(&mac.attrs),
         }
@@ -333,7 +344,7 @@ impl Cleaner<'_> {
 
 impl VisitMut for Cleaner<'_> {
     fn visit_file_mut(&mut self, node: &mut syn::File) {
-        node.items.retain(|item| self.keep_item(item));
+        node.items.retain(|item| self.keep_item(item, None));
         visit_mut::visit_file_mut(self, node);
     }
 
@@ -341,8 +352,9 @@ impl VisitMut for Cleaner<'_> {
         let name = node.ident.unraw().to_string();
         let path_attr = path_attr(&node.attrs);
 
-        if let Some((_, items)) = &mut node.content {
-            items.retain(|item| self.keep_item(item));
+        if let Some((brace, items)) = &mut node.content {
+            let scope = brace_position(&brace.span);
+            items.retain(|item| self.keep_item(item, scope));
             let dir = match path_attr {
                 Some(path) => self.scope.dir.join(path),
                 None => self.scope.module_dir().join(name),
@@ -378,7 +390,8 @@ impl VisitMut for Cleaner<'_> {
     }
 
     fn visit_block_mut(&mut self, node: &mut Block) {
-        node.stmts.retain(|stmt| self.keep_stmt(stmt));
+        let scope = brace_position(&node.brace_token.span);
+        node.stmts.retain(|stmt| self.keep_stmt(stmt, scope));
         visit_mut::visit_block_mut(self, node);
     }
 

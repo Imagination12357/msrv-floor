@@ -333,29 +333,6 @@ fn records_renamed_std_crates_for_every_file() {
     }
 }
 
-#[test]
-fn records_gated_items_with_std_crate_names_in_their_file() {
-    for (source, expected) in [
-        ("#[cfg(x)] use crate::poly as core;", vec!["core"]),
-        ("mod m { #[cfg(x)] pub mod alloc {} }", vec!["alloc"]),
-        (
-            "fn f() { #[rustversion::before(1.81)] use poly::{core, std}; }",
-            vec!["core", "std"],
-        ),
-        ("#[cfg(x)] use std::alloc;", vec!["alloc"]),
-        ("#[cfg(x)] mod m { mod core {} }", vec![]),
-        // The same crate, or one whose items reached `std` no later.
-        (
-            "#[cfg(x)] extern crate alloc; #[cfg(x)] use ::core; #[cfg(x)] use core as std;",
-            vec![],
-        ),
-    ] {
-        let (_dir, walk) = walk_files(&[("lib.rs", &format!("mod a; {source}")), ("a.rs", "")]);
-        assert_eq!(walk.files[0].renamed_crates, expected, "{source}");
-        assert!(walk.files[1].renamed_crates.is_empty(), "{source}");
-    }
-}
-
 /// In edition 2015, `use` paths start at the crate root. Later, a module such as
 /// `alloc` in the crate root changes nothing in other modules.
 #[test]
