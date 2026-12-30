@@ -25,7 +25,7 @@
 1. 크레이트 최상단의 `#![cfg_attr(docsrs, ...)]`: 크레이트 전체를 건너뛰지 않는다 (Task 2).
 2. 로컬 `mod std`, `use crate::x::LazyLock`: `std` API로 세지 않는다 (Task 3).
 3. 파일 하나가 파싱에 실패함: 경고하고 나머지를 분석한다 (Task 2).
-4. `Cargo.lock`이 낡았거나 오프라인임: 쓸 수 있는 쪽(낮춰 본 결과나 잠긴 버전)을 쓰고, 둘 다 없으면 의존성만 건너뛴다. 종료 코드 0 (Task 4, 8).
+4. `Cargo.lock`이 낡았거나 오프라인임: 의존성만 건너뛴다. `--relax-deps`면 쓸 수 있는 쪽(낮춰 본 결과나 잠긴 버전)을 쓴다. 종료 코드 0 (Task 4, 8).
 5. virtual workspace의 `Cargo.toml`: 모든 멤버를 분석해 최댓값을 낸다 (Task 4).
 
 ## Plan Rulings
@@ -342,8 +342,10 @@ RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="-Z unstable-options --output-format json" \
 
 ```rust
 // project.rs: load는 target과 edition만 읽고, 의존성은 소스를 본 뒤에 따로 본다.
-impl Project { pub fn add_dependencies(&mut self, floor: Option<&Version>); }
+impl Project { pub fn add_dependencies(&mut self, floor: Option<&Version>, relax: bool); }
 ```
+
+- 기본은 `Cargo.lock`의 버전이다. 아래 내용은 `--relax-deps`를 줄 때만 적용한다. 하한 아래의 안내와 `(from ...)` 표시는 설계 6절을 따른다.
 
 - 임시 폴더에 멤버별 manifest 사본과 빈 `lib.rs`를 만든다. target, `build`, `links`는 지우고(`proc-macro`는 유지), 상대 `path`는 멤버면 사본, 아니면 원래 절대 경로로 바꾼다. 나머지(rename, feature, target별 의존성, `[patch]`, workspace 상속)는 그대로 Cargo에 맡긴다.
 - 분석하는 패키지의 `rust-version`만 X로 바꾸고 다른 멤버의 것은 지운다. 그 뒤 `cargo generate-lockfile`을 실행하고, Task 4의 규칙으로 쓰이는 의존성을 고른다.
@@ -365,3 +367,4 @@ fn modifies_nothing_in_the_project()
 - [ ] **Step 2:** `cargo test -p cargo-msrv-floor --test relax` → FAIL
 - [ ] **Step 3:** 구현한다. README의 `Cargo.lock` 설명을 고친다.
 - [ ] **Step 4:** 같은 명령 → PASS. 이 저장소와 더 큰 프로젝트에서 시간을 잰다. commit `"feat: relax dependency versions before computing the floor"`
+- [ ] **Step 5:** 완화를 선택 사항으로 바꾸고 의존성을 끌어온 곳을 보여준다. commit `"feat: make dependency relaxing opt-in"`, `"feat: show which dependency pulls in a requirement"`, `"docs: describe --relax-deps"`
