@@ -111,26 +111,6 @@ findings:
     impact: "반환형은 길이 1인 배열인데도 trait 반환 impl Trait 근거로 1.75를 요구한다."
     evidence: "Finder가 반환 타입 아래의 모든 TypeImplTrait을 찾는다. 배열 길이의 블록, 별도 ItemFn, 인자 타입으로 내려가는 재귀를 중단하지 않는다. trait_item이 이 결과를 표 688-689의 기능에 연결한다. tests/rules.rs의 ignores_near_misses는 trait 메서드 자체의 인자만 구분한다. 이 예시의 1.74 컴파일은 확인하지 않았다."
     next: "동일한 trait만 있는 edition 2021 라이브러리를 1.74에서 확인하고 scanner의 label과 대조한다."
-  - id: "SA-002-010"
-    title: "core::array::TryFromSliceError에 상위 모듈 1.35가 적용된다"
-    location: "crates/cargo-msrv-floor/src/rules.rs:96-113, crates/msrv-floor-table/table.toml:77432-77441"
-    confidence: "probable"
-    severity: "minor"
-    condition: "edition 2018에서 use core::array::TryFromSliceError;를 사용하고 더 높은 근거는 없다."
-    impact: "타입 버전 1.34보다 한 릴리스 높은 1.35를 보고한다. 1.34에서 실제로 경로가 허용되면 과대 판정이다."
-    evidence: "SA-001-007에서 보고한 표의 버전 차이와 접두 경로 최대값 선택을 현재 파일에서 다시 확인했다. 1.34의 컴파일러가 마지막 항목만 확인한다는 것은 이전 감사의 근거이고 이번에는 외부 소스나 툴체인으로 검증하지 않았다."
-    related_to: ["SA-001-007"]
-    next: "Rust 1.34.0에서 해당 import가 허용되는지 확인한다."
-  - id: "SA-002-011"
-    title: "외부 속성이 감싼 모듈의 trait 규칙이 그대로 실행된다"
-    location: "crates/cargo-msrv-floor/src/rules.rs:229-236,274-282,502-523"
-    confidence: "possible"
-    severity: "important"
-    condition: "모듈에 붙인 외부 속성 매크로가 내부의 async fn을 일반 메서드로 변환하거나 모듈을 없앤다."
-    impact: "변환 전의 trait만 보고 1.75를 요구할 가능성이 있다."
-    evidence: "SA-001-009와 같이 모듈 방문은 스코프만 바꾸고 only_builtin 검사는 trait과 항목에만 적용된다. 매크로 전개는 비목표다. 저장소 안에서 실제 대체 동작을 보이는 매크로 구현과 구버전 빌드 조합을 찾지 못해 일반적인 오탐으로 확정하지 않았다."
-    related_to: ["SA-001-009"]
-    next: "모듈을 변환하는 속성 매크로 fixture와 1.74 빌드 결과를 대조한다."
   - id: "SA-002-012"
     title: "--top 0에서 의존성 추정 안내가 사라진다는 가설"
     location: "crates/cargo-msrv-floor/src/main.rs:47-60,101-118,330-356"
@@ -192,4 +172,10 @@ findings:
     impact: "실제 표준 라이브러리를 재수출하지 않는 path 의존성을 표준 core로 보아 1.81을 요구한다."
     evidence: "166행의 starts_with 검사는 rename을 읽기도 전에 이 의존성을 제외한다. 이름의 나머지 부분, source, 실제 재수출 여부는 확인하지 않는다. 다른 이름의 poly는 tests/project.rs:156-177처럼 core를 보호한다. 이 경우에는 core가 그대로 해석되어 table.toml:77768-77769의 1.81이 선택된다. SA-002-001과 달리 명시적 rename이 있어도 발생한다."
     related_to: ["SA-001-005","SA-002-001"]
-retired_findings: {}
+retired_findings:
+  SA-002-010:
+    state: merged
+    merged_into: SA-001-007
+  SA-002-011:
+    state: merged
+    merged_into: SA-001-009

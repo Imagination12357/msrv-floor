@@ -64,7 +64,7 @@ All 73 active tests and Clippy pass on Linux with Cargo 1.100.1. The findings co
 - Location: `crates/cargo-msrv-floor/src/rules.rs:252-257`
 - Conditions: An external attribute macro on a module rewrites an async fn, impl Trait or generic associated type in a trait inside it.
 - Failure and impact: The tool reports 1.75 or 1.65 for syntax that the compiler never sees.
-- Evidence: only_builtin looks at the trait and its items, not at enclosing modules. Reproduced: #[my::rewrite] mod m with a trait containing async fn gave 1.75. No widely used macro that does such a rewrite was identified.
+- Evidence: only_builtin looks at the trait and its items, not at enclosing modules. Reproduced: #[my::rewrite] mod m with a trait containing async fn gave 1.75. No widely used macro that does such a rewrite was identified. SA-002-011, merged here, found the same in the source at e750a54 (rules.rs:229-236, 274-282, 502-523) and no macro in the repository that does such a rewrite.
 - Relationships: related to SA-001-001
 - Follow-up: Look for a real module-level macro that rewrites these items.
 
@@ -91,7 +91,7 @@ All 73 active tests and Clippy pass on Linux with Cargo 1.100.1. The findings co
 - Location: `crates/msrv-floor-table/table.toml:77432-77433`
 - Conditions: Code uses core::array::TryFromSliceError and supports Rust 1.34.
 - Failure and impact: The tool reports 1.35 instead of 1.34.
-- Evidence: Scanner::api takes the newest version of all path prefixes, and the module has 1.35.0 while the type has 1.34.0. In the 1.34.0 source, core::array is public but unstable, the type is stable since 1.34.0, and visit_path in librustc/middle/stability.rs checks only the final definition. It was not compiled on 1.34.
+- Evidence: Scanner::api takes the newest version of all path prefixes, and the module has 1.35.0 while the type has 1.34.0. In the 1.34.0 source, core::array is public but unstable, the type is stable since 1.34.0, and visit_path in librustc/middle/stability.rs checks only the final definition. It was not compiled on 1.34. SA-002-010, merged here, found the same in the source at e750a54 (rules.rs:96-113, table.toml:77432-77441), again without compiling it on 1.34.
 - Relationships: related to SA-001-006
 - Follow-up: Compile use core::array::TryFromSliceError; with Rust 1.34.0.
 
