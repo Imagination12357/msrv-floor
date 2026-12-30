@@ -304,7 +304,7 @@ fn lists_new_features_without_rule()
 - [ ] **Step 2:** `cargo test -p table-gen` → FAIL
 - [ ] **Step 3:** `rustdoc-types`로 구현한다.
 - [ ] **Step 4:** 같은 명령 → PASS, commit `"feat: add table generator"`
-- [ ] **Step 5:** `rust-src`의 `library/`에서 JSON을 만든다.
+- [ ] **Step 5:** `rust-src`의 `library/`를 임시 폴더로 복사하고, 그 안에서 같은 버전의 cargo로 JSON을 만든다. `rust-src`에는 `backtrace`와 vendor된 의존성이 들어 있어서 따로 받을 것은 `accepted.rs`뿐이다.
 
 ```bash
 empty=$(mktemp -d)
@@ -317,7 +317,7 @@ RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="-Z unstable-options --output-format json" \
   cargo doc --no-deps --target x86_64-unknown-linux-gnu -p core -p alloc
 ```
 
-`backtrace` submodule이 있어야 한다. `std.json`은 `target/x86_64-unknown-linux-gnu/doc/`, 나머지는 `target/core-alloc/x86_64-unknown-linux-gnu/doc/`에 생긴다.
+`std.json`은 `target/x86_64-unknown-linux-gnu/doc/`, 나머지는 `target/core-alloc/x86_64-unknown-linux-gnu/doc/`에 생긴다.
 
 - [ ] **Step 6:** `table.toml`을 생성한다. `std::sync::LazyLock`이 1.80.0, `std::sync::OnceLock`이 1.70.0, `let_else`가 1.65.0인지 확인한 뒤 commit `"feat: generate initial table"`
 
