@@ -9,9 +9,10 @@ use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::visit_mut::{self, VisitMut};
 use syn::{
-    Attribute, Block, Expr, ExprArray, ExprCall, ExprMatch, ExprMethodCall, ExprStruct, ExprTuple,
-    FieldsNamed, FieldsUnnamed, FnArg, ForeignItem, GenericParam, Generics, ImplItem, Item,
-    ItemEnum, ItemForeignMod, ItemImpl, ItemMod, ItemTrait, Lit, Meta, Signature, Stmt, TraitItem,
+    Attribute, Block, Expr, ExprArray, ExprCall, ExprClosure, ExprMatch, ExprMethodCall,
+    ExprStruct, ExprTuple, FieldsNamed, FieldsUnnamed, FnArg, ForeignItem, GenericParam, Generics,
+    ImplItem, Item, ItemEnum, ItemForeignMod, ItemImpl, ItemMod, ItemTrait, Lit, Meta, Pat,
+    PatStruct, Signature, Stmt, TraitItem, TypeFnPtr,
 };
 
 pub struct SourceFile {
@@ -259,6 +260,21 @@ impl VisitMut for Cleaner<'_> {
         visit_mut::visit_signature_mut(self, node);
     }
 
+    fn visit_type_fn_ptr_mut(&mut self, node: &mut TypeFnPtr) {
+        retain(&mut node.inputs, |input| self.keep(&input.attrs));
+        visit_mut::visit_type_fn_ptr_mut(self, node);
+    }
+
+    fn visit_pat_struct_mut(&mut self, node: &mut PatStruct) {
+        retain(&mut node.fields, |field| self.keep(&field.attrs));
+        visit_mut::visit_pat_struct_mut(self, node);
+    }
+
+    fn visit_expr_closure_mut(&mut self, node: &mut ExprClosure) {
+        retain(&mut node.inputs, |input| self.keep(pat_attrs(input)));
+        visit_mut::visit_expr_closure_mut(self, node);
+    }
+
     fn visit_expr_match_mut(&mut self, node: &mut ExprMatch) {
         node.arms.retain(|arm| self.keep(&arm.attrs));
         visit_mut::visit_expr_match_mut(self, node);
@@ -358,3 +374,5 @@ attrs_fn!(foreign_item_attrs, ForeignItem: Fn Static Type Macro);
 attrs_fn!(expr_attrs, Expr: Array Assign Async Await Binary Block Break Call Cast Closure Const
     Continue Field ForLoop Group If Index Infer Let Lit Loop Macro Match MethodCall Paren Path Range
     RawAddr Reference Repeat Return Struct Try TryBlock Tuple Unary Unsafe While Yield);
+attrs_fn!(pat_attrs, Pat: Const Guard Ident Lit Macro Or Paren Path Range Reference Rest Slice Struct
+    Tuple TupleStruct Type Wild);

@@ -158,6 +158,7 @@ fn removes_cfg_nodes_of_every_kind() {
         impl S { #[cfg(x)] fn gated() {} fn kept_method() {} }
         trait R { #[cfg(x)] fn gated(); fn kept_trait_fn(); }
         extern "C" { #[cfg(x)] fn gated(); fn kept_foreign_fn(); }
+        type F = fn(#[cfg(x)] gated, kept_fn_ptr: u8);
         fn f<#[cfg(x)] gated, U>(#[cfg(x)] gated: u8, kept_param: u8) {
             #[cfg(x)] let gated = 1;
             #[cfg(x)] gated();
@@ -169,6 +170,8 @@ fn removes_cfg_nodes_of_every_kind() {
             [#[cfg(x)] gated, kept_elem];
             (#[cfg(x)] gated, 1);
             S { #[cfg(x)] gated: 1, kept_value: 1 };
+            let S { #[cfg(x)] gated: _, kept_pat } = s;
+            |#[cfg(x)] gated: u8, kept_input: u8| 1;
             match 1 { #[cfg(x)] 1 => gated, _ => kept_arm }
         }
         "#,
@@ -186,10 +189,13 @@ fn removes_cfg_nodes_of_every_kind() {
         "kept_elem",
         "kept_value",
         "kept_arm",
+        "kept_pat",
+        "kept_input",
+        "kept_fn_ptr",
     ] {
         assert!(source.contains(kept), "{kept} is missing: {source}");
     }
-    assert_eq!(walk.skipped_cfg, 20);
+    assert_eq!(walk.skipped_cfg, 23);
 }
 
 #[test]
