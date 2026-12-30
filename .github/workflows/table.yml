@@ -1,0 +1,118 @@
+name: Table
+
+# Opens a pull request that updates the table to the latest stable Rust. It needs
+# "Allow GitHub Actions to create and approve pull requests" in the repository's
+# Actions settings.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # to push the branch
+      pull-requests: write
+    env:
+      TABLE: crates/msrv-floor-table/table.toml
+      TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check for a new stable version
+        id: check
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          current=$(sed -n 's/^rust = "\(.*\)"$/\1/p' "$TABLE")
+          latest=$(gh api repos/rust-lang/rust/releases/latest --jq .tag_name)
+          if [[ ! $latest =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected version $latest"
+            exit 1
+          fi
+          # A closed pull request counts too, so that it is not opened again.
+          pulls=$(gh pr list --head "table-$latest" --state all --json number --jq length)
+          if [ "$latest" = "$current" ]; then
+            echo "The table is up to date with Rust $current"
+          elif [ "$pulls" != 0 ]; then
+            echo "There already is a pull request for Rust $latest"
+          else
+            echo "rust=$latest" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Download the sources
+        if: steps.check.outputs.rust
+        env:
+          RUST: ${{ steps.check.outputs.rust }}
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --component rust-src
+          rustup default "$RUST"
+          cp -r "$(rustc --print sysroot)/lib/rustlib/src/rust/library" "$RUNNER_TEMP/library"
+          curl -fsSL -o "$RUNNER_TEMP/accepted.rs" \
+            "https://raw.githubusercontent.com/rust-lang/rust/$RUST/compiler/rustc_feature/src/accepted.rs"
+      - name: Document the standard library
+        if: steps.check.outputs.rust
+        env:
+          RUSTC_BOOTSTRAP: 1
+        run: |
+          cd "$RUNNER_TEMP/library"
+          mkdir "$RUNNER_TEMP/empty"
+          flags="--sysroot $RUNNER_TEMP/empty -Z force-unstable-if-unmarked"
+          json="-Z unstable-options --output-format json"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/std" RUSTFLAGS="$flags" RUSTDOCFLAGS="$flags $json" \
+            cargo doc --no-deps --target "$TARGET" -p std --features std/panic-unwind
+          CARGO_TARGET_DIR="$RUNNER_TEMP/core-alloc" RUSTDOCFLAGS="$json" \
+            cargo doc --no-deps --target "$TARGET" -p core -p alloc
+      - name: Update the table
+        if: steps.check.outputs.rust
+        env:
+          RUST: ${{ steps.check.outputs.rust }}
+        run: |
+          cargo run --locked -p table-gen -- \
+            --json "$RUNNER_TEMP/core-alloc/$TARGET/doc/"{core,alloc}.json \
+              "$RUNNER_TEMP/std/$TARGET/doc/std.json" \
+            --accepted "$RUNNER_TEMP/accepted.rs" --rust "$RUST" --out "$TABLE" \
+            > "$RUNNER_TEMP/features"
+          manifest=crates/msrv-floor-table/Cargo.toml
+          patch=$(sed -n 's/^version = "0\.1\.\([0-9]*\)+rust\..*"$/\1/p' "$manifest")
+          sed -i "s/^version = .*/version = \"0.1.$((patch + 1))+rust.$RUST\"/" "$manifest"
+          cargo update --workspace
+      - if: steps.check.outputs.rust
+        run: cargo test --locked
+      - name: Open a pull request
+        if: steps.check.outputs.rust
+        env:
+          BASE: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          RUST: ${{ steps.check.outputs.rust }}
+        run: |
+          {
+            echo "Updates the table to Rust $RUST. Merging this publishes it."
+            echo
+            if [ -s "$RUNNER_TEMP/features" ]; then
+              echo "New language features without a detection rule:"
+              echo
+              sed 's/.*/- `&`/' "$RUNNER_TEMP/features"
+            else
+              echo "There are no new language features without a detection rule."
+            fi
+          } > "$RUNNER_TEMP/body.md"
+          git switch -c "table-$RUST"
+          git add Cargo.lock crates/msrv-floor-table/Cargo.toml "$TABLE"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "feat: update table to Rust $RUST"
+          gh auth setup-git
+          # The branch may be left over from a run that failed after the push.
+          git push --force origin "table-$RUST"
+          gh pr create --base "$BASE" --head "table-$RUST" \
+            --title "feat: update table to Rust $RUST" --body-file "$RUNNER_TEMP/body.md"
