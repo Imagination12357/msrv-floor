@@ -1,0 +1,6 @@
+[package]
+name = "msrv-floor-table"
+version = "0.1.0+rust.1.0.0"
+edition = "2024"
+description = "Rust feature and API stabilization versions used by cargo-msrv-floor."
+license = "MIT OR Apache-2.0"

@@ -1,0 +1,12 @@
+[package]
+name = "cargo-msrv-floor"
+version = "0.1.0"
+edition = "2024"
+description = "Find a lower bound on your Rust project's MSRV without compiling it."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+anyhow = "1"
+semver = { version = "1", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+toml = "1"
