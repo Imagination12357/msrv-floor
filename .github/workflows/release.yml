@@ -1,0 +1,89 @@
+name: Release
+
+# Publishes to crates.io with trusted publishing. The first version of each
+# crate has to be published by hand.
+on:
+  push:
+    # The tool. Does not match table tags such as `table-v0.1.2+rust.1.99.0`.
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+    # The table. Path filters do not apply to tags.
+    branches: [main]
+    paths: [crates/msrv-floor-table/table.toml]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tool:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # to create the GitHub release
+      id-token: write # to get a crates.io token
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check that the tag matches Cargo.toml
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.name == "cargo-msrv-floor").version')
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::Tag $TAG does not match version $version in Cargo.toml"
+            exit 1
+          fi
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      - run: cargo publish --locked -p cargo-msrv-floor
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+      - run: gh release create "$TAG" --verify-tag --generate-notes
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+
+  table:
+    if: github.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # to create the tag
+      id-token: write # to get a crates.io token
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # to compare with the tags
+          persist-credentials: false
+      - name: Check whether this version is published
+        id: check
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.name == "msrv-floor-table").version')
+          tag="table-v$version"
+          if ! git rev-parse --quiet --verify "refs/tags/$tag" > /dev/null; then
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          elif git diff --exit-code "refs/tags/$tag" -- crates/msrv-floor-table/table.toml; then
+            echo "$tag is already published"
+          else
+            echo "::error::table.toml changed, but version $version is already published"
+            exit 1
+          fi
+      - uses: rust-lang/crates-io-auth-action@v1
+        if: steps.check.outputs.tag
+        id: auth
+      - run: cargo publish --locked -p msrv-floor-table
+        if: steps.check.outputs.tag
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+      - run: gh api "repos/$REPO/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$SHA"
+        if: steps.check.outputs.tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          TAG: ${{ steps.check.outputs.tag }}
