@@ -5,7 +5,8 @@ name: Table
 # Actions settings.
 on:
   schedule:
-    - cron: "17 5 * * 1"
+    # Stable Rust comes out on Thursdays.
+    - cron: "17 5 * * 5"
   workflow_dispatch:
 
 permissions: {}
