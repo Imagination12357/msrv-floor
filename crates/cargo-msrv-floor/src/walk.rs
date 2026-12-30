@@ -16,13 +16,25 @@ use syn::{
     ItemUse, Lit, Meta, Pat, PatStruct, Signature, Stmt, TraitItem, TypeFnPtr,
 };
 
-use crate::rules::{ImportKind, imports};
+use crate::rules::{ImportKind, imports, renamed_std_crates};
+
+/// What the walk has to know about a package.
+#[derive(Debug, Default)]
+pub struct SourcePackage {
+    /// Root source files of the libraries, binaries and build scripts.
+    pub targets: Vec<PathBuf>,
+    /// Whether a target uses edition 2015.
+    pub edition_2015: bool,
+    /// Names among `std`, `core` and `alloc` that `Cargo.toml` gives to another
+    /// crate.
+    pub renamed_crates: Vec<String>,
+}
 
 pub struct SourceFile {
     pub path: PathBuf,
     /// The parsed file without cfg-gated nodes and test functions.
     pub ast: syn::File,
-    /// Names among `std`, `core` and `alloc` that may refer to another crate.
+    /// Names among `std`, `core` and `alloc` that may refer to something else.
     pub renamed_crates: Vec<String>,
 }
 
@@ -34,18 +46,27 @@ pub struct Walk {
     pub warnings: Vec<String>,
 }
 
-/// Parses the crate root files in `roots` and every module file they declare.
+/// Parses the crate root files in `packages` and every module file they declare.
 ///
 /// Files that cannot be found, read or parsed produce a warning.
-pub fn walk(roots: &[PathBuf]) -> Walk {
+pub fn walk(packages: &[SourcePackage]) -> Walk {
     let mut walk = Walk {
         files: Vec::new(),
         skipped_cfg: 0,
         warnings: Vec::new(),
     };
     let mut seen = HashSet::new();
-    let mut renamed_crates = Vec::new();
-    let mut queue: VecDeque<ModuleFile> = roots
+    for package in packages {
+        walk_package(package, &mut walk, &mut seen);
+    }
+    walk
+}
+
+fn walk_package(package: &SourcePackage, walk: &mut Walk, seen: &mut HashSet<PathBuf>) {
+    let first_file = walk.files.len();
+    let mut renamed_crates = package.renamed_crates.clone();
+    let mut queue: VecDeque<ModuleFile> = package
+        .targets
         .iter()
         .map(|root| ModuleFile::new(root.clone(), None))
         .collect();
@@ -71,15 +92,22 @@ pub fn walk(roots: &[PathBuf]) -> Walk {
             continue;
         }
 
-        // Gated renames matter too: `#[cfg(..)] extern crate std as core;` in the
-        // crate root changes what `core` means in every file.
-        renamed_crates.extend(ast.items.iter().filter_map(renamed_std_crate));
+        // `extern crate std as core;` in the crate root changes what `core` means
+        // in every file. In edition 2015, every item there does that. Gated items
+        // matter too.
+        let every_item = package.edition_2015 && package.targets.contains(&path);
+        renamed_crates.extend(renamed_std_crates(
+            ast.items
+                .iter()
+                .filter(|item| every_item || matches!(item, Item::ExternCrate(_))),
+        ));
 
         let mut cleaner = Cleaner {
             path: &path,
             scope,
             rustversion: RustversionNames::find(&ast),
             skipped_cfg: 0,
+            renamed_crates: Vec::new(),
             modules: Vec::new(),
             warnings: Vec::new(),
         };
@@ -88,31 +116,16 @@ pub fn walk(roots: &[PathBuf]) -> Walk {
         walk.warnings.append(&mut cleaner.warnings);
         queue.extend(cleaner.modules);
         walk.files.push(SourceFile {
+            renamed_crates: cleaner.renamed_crates,
             path,
             ast,
-            renamed_crates: Vec::new(),
         });
     }
-    for file in &mut walk.files {
-        file.renamed_crates.clone_from(&renamed_crates);
+    for file in &mut walk.files[first_file..] {
+        file.renamed_crates.extend_from_slice(&renamed_crates);
+        file.renamed_crates.sort();
+        file.renamed_crates.dedup();
     }
-    walk
-}
-
-/// Returns `core` for `extern crate std as core;`.
-fn renamed_std_crate(item: &Item) -> Option<String> {
-    let Item::ExternCrate(item) = item else {
-        return None;
-    };
-    let source = item.ident.to_string();
-    let name = item.rename.as_ref()?.1.to_string();
-    let harmless = match name.as_str() {
-        // Every item reached `std` no later than `core` and `alloc`.
-        "std" => matches!(source.as_str(), "std" | "core" | "alloc"),
-        "core" | "alloc" => source == name,
-        _ => true,
-    };
-    (!harmless).then_some(name)
 }
 
 struct ModuleFile {
@@ -227,6 +240,8 @@ struct Cleaner<'a> {
     scope: Scope,
     rustversion: RustversionNames,
     skipped_cfg: usize,
+    /// Names of standard library crates that removed items give to something else.
+    renamed_crates: Vec<String>,
     modules: Vec<ModuleFile>,
     warnings: Vec<String>,
 }
@@ -267,7 +282,12 @@ impl Cleaner<'_> {
     }
 
     fn keep_item(&mut self, item: &Item) -> bool {
-        self.keep(item_attrs(item)) && !matches!(item, Item::Fn(f) if is_test(&f.attrs))
+        if !self.keep(item_attrs(item)) {
+            self.renamed_crates
+                .extend(renamed_std_crates([item].into_iter()));
+            return false;
+        }
+        !matches!(item, Item::Fn(f) if is_test(&f.attrs))
     }
 
     fn keep_stmt(&mut self, stmt: &Stmt) -> bool {

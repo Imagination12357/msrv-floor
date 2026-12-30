@@ -12,13 +12,15 @@ use cargo_metadata::{DependencyKind, Edition, Metadata, MetadataCommand};
 use cargo_metadata::{Package, Target, TargetKind};
 
 use crate::relax::{Workspace, relax};
+use crate::rules::STD_CRATES;
+use crate::walk::SourcePackage;
 use crate::{Finding, Location, Version};
 
 pub struct Project {
     /// The workspace root.
     pub root: PathBuf,
-    /// Root source files of the libraries, binaries and build scripts.
-    pub targets: Vec<PathBuf>,
+    /// The sources of the analysed packages.
+    pub packages: Vec<SourcePackage>,
     /// Requirements of the editions and dependencies.
     pub findings: Vec<Finding>,
     pub warnings: Vec<String>,
@@ -53,12 +55,7 @@ pub fn load(manifest_path: Option<&Path>) -> anyhow::Result<Project> {
 
     Ok(Project {
         root: metadata.workspace_root.clone().into(),
-        targets: packages
-            .iter()
-            .flat_map(|package| &package.targets)
-            .filter(|target| is_built(target))
-            .map(|target| target.src_path.clone().into())
-            .collect(),
+        packages: packages.iter().map(|p| source_package(p)).collect(),
         findings: packages.iter().filter_map(|p| edition_floor(p)).collect(),
         warnings: Vec::new(),
         package: own.map(|package| package.manifest_path.clone().into()),
@@ -156,6 +153,26 @@ fn find_manifest() -> anyhow::Result<PathBuf> {
         .map(|dir| dir.join("Cargo.toml"))
         .find(|path| path.is_file())
         .with_context(|| format!("no Cargo.toml in {} or its parents", dir.display()))
+}
+
+fn source_package(package: &Package) -> SourcePackage {
+    let targets: Vec<&Target> = package.targets.iter().filter(|t| is_built(t)).collect();
+    let renamed_crates = package
+        .dependencies
+        .iter()
+        .filter(|dependency| dependency.kind != DependencyKind::Development)
+        // Crates that belong to the standard library itself can depend on these,
+        // which only re-export the real ones.
+        .filter(|dependency| !dependency.name.starts_with("rustc-std-workspace-"))
+        .map(|dependency| dependency.rename.as_ref().unwrap_or(&dependency.name))
+        .filter(|name| STD_CRATES.contains(&name.as_str()))
+        .cloned()
+        .collect();
+    SourcePackage {
+        edition_2015: targets.iter().any(|t| t.edition == Edition::E2015),
+        renamed_crates,
+        targets: targets.iter().map(|t| t.src_path.clone().into()).collect(),
+    }
 }
 
 /// Returns whether a plain `cargo build` compiles this target.

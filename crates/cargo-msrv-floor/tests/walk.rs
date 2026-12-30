@@ -2,19 +2,25 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
-use cargo_msrv_floor::walk::{Walk, walk};
+use cargo_msrv_floor::walk::{SourcePackage, Walk, walk};
 use quote::ToTokens;
 use tempfile::TempDir;
 
 /// Writes `files` to a temporary directory and walks from `lib.rs`.
 fn walk_files(files: &[(&str, &str)]) -> (TempDir, Walk) {
+    walk_package(files, SourcePackage::default())
+}
+
+/// The same for a package with other properties.
+fn walk_package(files: &[(&str, &str)], mut package: SourcePackage) -> (TempDir, Walk) {
     let dir = tempfile::tempdir().unwrap();
     for (path, source) in files {
         let path = dir.path().join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, source).unwrap();
     }
-    let walk = walk(&[dir.path().join("lib.rs")]);
+    package.targets.push(dir.path().join("lib.rs"));
+    let walk = walk(&[package]);
     (dir, walk)
 }
 
@@ -290,4 +296,66 @@ fn records_renamed_std_crates_for_every_file() {
     for file in &walk.files {
         assert_eq!(file.renamed_crates, ["core"]);
     }
+}
+
+#[test]
+fn records_gated_items_with_std_crate_names_in_their_file() {
+    for (source, expected) in [
+        ("#[cfg(x)] use crate::poly as core;", vec!["core"]),
+        ("mod m { #[cfg(x)] pub mod alloc {} }", vec!["alloc"]),
+        (
+            "fn f() { #[rustversion::before(1.81)] use poly::{core, std}; }",
+            vec!["core", "std"],
+        ),
+        ("#[cfg(x)] use std::alloc;", vec!["alloc"]),
+        ("#[cfg(x)] mod m { mod core {} }", vec![]),
+        // The same crate, or one whose items reached `std` no later.
+        (
+            "#[cfg(x)] extern crate alloc; #[cfg(x)] use ::core; #[cfg(x)] use core as std;",
+            vec![],
+        ),
+    ] {
+        let (_dir, walk) = walk_files(&[("lib.rs", &format!("mod a; {source}")), ("a.rs", "")]);
+        assert_eq!(walk.files[0].renamed_crates, expected, "{source}");
+        assert!(walk.files[1].renamed_crates.is_empty(), "{source}");
+    }
+}
+
+/// In edition 2015, `use` paths start at the crate root. Later, a module such as
+/// `alloc` in the crate root changes nothing in other modules.
+#[test]
+fn applies_names_of_the_crate_root_only_in_edition_2015() {
+    let files = [
+        ("lib.rs", "mod core {} extern crate alloc; mod a;"),
+        ("a.rs", "mod std {} mod b;"),
+        ("a/b.rs", ""),
+    ];
+    for (edition_2015, expected) in [(true, vec!["core"]), (false, vec![])] {
+        let package = SourcePackage {
+            edition_2015,
+            ..SourcePackage::default()
+        };
+        let (_dir, walk) = walk_package(&files, package);
+        assert_eq!(walk.files.len(), 3);
+        for file in &walk.files {
+            assert_eq!(file.renamed_crates, expected, "{}", file.path.display());
+        }
+    }
+}
+
+#[test]
+fn keeps_renamed_dependencies_apart_between_packages() {
+    let dir = tempfile::tempdir().unwrap();
+    let packages = [("a.rs", vec!["core".to_string()]), ("b.rs", vec![])].map(|(file, renamed)| {
+        let path = dir.path().join(file);
+        fs::write(&path, "").unwrap();
+        SourcePackage {
+            targets: vec![path],
+            renamed_crates: renamed,
+            ..SourcePackage::default()
+        }
+    });
+    let walk = walk(&packages);
+    assert_eq!(walk.files[0].renamed_crates, ["core"]);
+    assert!(walk.files[1].renamed_crates.is_empty());
 }

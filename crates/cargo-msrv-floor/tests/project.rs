@@ -143,13 +143,37 @@ fn lists_only_built_targets() {
         ("benches/b.rs", ""),
     ]);
     let project = fixture.load("Cargo.toml");
-    let targets: BTreeSet<_> = project
+    let targets: BTreeSet<_> = project.packages[0]
         .targets
         .iter()
         .map(|t| t.strip_prefix(&project.root).unwrap().to_path_buf())
         .collect();
     let expected = ["build.rs", "src/bin/tool.rs", "src/lib.rs", "src/main.rs"];
     assert_eq!(targets, expected.iter().map(PathBuf::from).collect());
+}
+
+#[test]
+fn reads_what_changes_the_meaning_of_std_names() {
+    let manifest = package(
+        "a",
+        r#"
+        [dependencies]
+        core = { package = "poly", path = "../poly" }
+        std = { package = "rustc-std-workspace-std", path = "../std" }
+        [dev-dependencies]
+        alloc = { package = "poly", path = "../poly" }
+        "#,
+    );
+    let fixture = Fixture::new(&[
+        ("a/Cargo.toml", &manifest),
+        ("b/Cargo.toml", &package("b", "edition = \"2018\"")),
+    ]);
+    let a = &load(Some(&fixture.path("a/Cargo.toml"))).unwrap().packages[0];
+    assert_eq!(a.renamed_crates, ["core"]);
+    assert!(a.edition_2015);
+    let b = &load(Some(&fixture.path("b/Cargo.toml"))).unwrap().packages[0];
+    assert!(b.renamed_crates.is_empty());
+    assert!(!b.edition_2015);
 }
 
 #[test]
@@ -358,11 +382,11 @@ fn analyzes_all_virtual_workspace_members() {
             ("dependency dep 0.1.0", "1.70.0"),
         ],
     );
-    assert_eq!(all.targets.len(), 2);
+    assert_eq!(all.packages.len(), 2);
 
     let one = fixture.load("ws/a/Cargo.toml");
     assert_labels(&one, &[("edition 2021", "1.56.0")]);
-    assert_eq!(one.targets.len(), 1);
+    assert_eq!(one.packages.len(), 1);
 }
 
 /// Without a package, Cargo would select the default members.

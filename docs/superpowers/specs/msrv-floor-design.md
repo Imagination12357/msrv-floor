@@ -62,6 +62,9 @@ Rust 프로젝트의 MSRV **하한**을 컴파일 없이 빠르게 추린다. �
 - `#[test]`, `#[bench]`와 `#[tokio::test]`처럼 경로가 `test`나 `bench`로 끝나는 속성이 붙은 함수도 건너뛴다. 일반 빌드에 들어가지 않기 때문이다. `cfg` 코드가 아니므로 건너뛴 개수에는 넣지 않는다.
 - trait이나 그 메서드에 내장 속성이 아닌 속성(예: `#[async_trait]`, `#[nougat::gat]`)이 있으면 trait의 `async fn`, 반환 위치 `impl Trait`, generic associated type을 판정하지 않는다. 외부 매크로가 코드를 바꿀 수 있다.
 - 같은 이름의 로컬 정의나 import가 있으면 `std`로 보지 않는다.
+- `core`, `alloc`, `std`라는 이름이 다른 것을 뜻할 수 있으면 그 이름의 경로를 판정하지 않는다.
+  - 건너뛴 코드가 그 이름을 정의하거나 import하면 그 파일에서 적용한다.
+  - `Cargo.toml`의 의존성이 그 이름이거나, edition 2015 크레이트의 루트에 그 이름이 있으면 패키지 전체에 적용한다.
 - `lib`, `bin`, `build.rs`에서 `mod` 트리를 따라간 파일만 본다. `tests`, `examples`, `benches`는 제외한다.
 - 의존성 하한은 기본으로 `Cargo.lock`에 잠긴 버전에서 읽는다. 새로 해석하지 않으므로 빠르고 결과가 일정하다. `Cargo.lock`을 쓸 수 없으면 의존성 검사를 건너뛰고 `--relax-deps`를 안내한다.
 - `--relax-deps`를 주면 `Cargo.toml`이 허용하는 더 오래된 버전으로 낮출 수 있는지 본다.

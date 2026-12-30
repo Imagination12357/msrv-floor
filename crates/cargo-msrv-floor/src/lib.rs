@@ -93,7 +93,7 @@ pub fn analyze(
     table: &Table,
 ) -> anyhow::Result<Analysis> {
     let mut project = project::load(manifest_path)?;
-    let walk = walk::walk(&project.targets);
+    let walk = walk::walk(&project.packages);
     for file in &walk.files {
         project.findings.extend(rules::scan(file, table));
     }

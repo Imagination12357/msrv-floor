@@ -43,6 +43,28 @@ pub fn scan(file: &SourceFile, table: &Table) -> Vec<Finding> {
     scanner.findings
 }
 
+pub(crate) const STD_CRATES: [&str; 3] = ["std", "core", "alloc"];
+
+/// Lists the names of standard library crates that `items` give to something
+/// else.
+pub(crate) fn renamed_std_crates<'a>(items: impl Iterator<Item = &'a Item>) -> Vec<String> {
+    let scope = Scope::new(items);
+    let is_renamed = |crate_name: &&str| {
+        let bindings = scope.names.get(*crate_name);
+        bindings.into_iter().flatten().any(|binding| match binding {
+            Binding::Other => true,
+            Binding::Import(path) => match &path.names[..] {
+                // Every item reached `std` no later than `core` and `alloc`.
+                [source] if *crate_name == "std" => !STD_CRATES.contains(&source.as_str()),
+                [source] => source != crate_name,
+                _ => true,
+            },
+        })
+    };
+    let renamed = STD_CRATES.iter().copied().filter(is_renamed);
+    renamed.map(String::from).collect()
+}
+
 struct Scanner<'a> {
     file: &'a SourceFile,
     table: &'a Table,
@@ -135,7 +157,7 @@ impl Scanner<'_> {
     }
 
     fn is_std_crate(&self, name: &str) -> bool {
-        matches!(name, "std" | "core" | "alloc")
+        STD_CRATES.contains(&name)
             && !self
                 .file
                 .renamed_crates
