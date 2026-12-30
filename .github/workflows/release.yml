@@ -1,7 +1,8 @@
 name: Release
 
 # Publishes to crates.io with trusted publishing. The first version of each
-# crate has to be published by hand.
+# crate has to be published by hand. A failed run can be repeated: it only does
+# what is still missing.
 on:
   push:
     # The tool. Does not match table tags such as `table-v0.1.2+rust.1.99.0`.
@@ -27,7 +28,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Check that the tag matches Cargo.toml
+      - name: Check the tag and whether this version is published
+        id: check
         env:
           TAG: ${{ github.ref_name }}
         run: |
@@ -37,16 +39,31 @@ jobs:
             echo "::error::Tag $TAG does not match version $version in Cargo.toml"
             exit 1
           fi
+          published=$(python3 .github/published-version.py cargo-msrv-floor "$version")
+          if [ -n "$published" ]; then
+            echo "Version $published is already on crates.io"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: rust-lang/crates-io-auth-action@v1
+        if: steps.check.outputs.publish
         id: auth
       - run: cargo publish --locked -p cargo-msrv-floor
+        if: steps.check.outputs.publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-      - run: gh release create "$TAG" --verify-tag --generate-notes
+      - name: Create the GitHub release
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+        run: |
+          releases=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name')
+          if grep -Fxq -- "$TAG" <<< "$releases"; then
+            echo "Release $TAG already exists"
+          else
+            gh release create "$TAG" --verify-tag --generate-notes
+          fi
 
   table:
     if: github.ref_type == 'branch'
@@ -57,27 +74,39 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0 # to compare with the tags
+          fetch-depth: 0 # to look for the tag
           persist-credentials: false
       - name: Check whether this version is published
         id: check
         run: |
           version=$(cargo metadata --no-deps --format-version 1 |
             jq -r '.packages[] | select(.name == "msrv-floor-table").version')
-          tag="table-v$version"
-          if ! git rev-parse --quiet --verify "refs/tags/$tag" > /dev/null; then
-            echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          elif git diff --exit-code "refs/tags/$tag" -- crates/msrv-floor-table/table.toml; then
-            echo "$tag is already published"
+          published=$(python3 .github/published-version.py msrv-floor-table "$version")
+          if [ -n "$published" ]; then
+            crate="msrv-floor-table-$published"
+            curl -fsSL -o "$RUNNER_TEMP/table.crate" \
+              "https://static.crates.io/crates/msrv-floor-table/$crate.crate"
+            tar -xzf "$RUNNER_TEMP/table.crate" -C "$RUNNER_TEMP" "$crate/table.toml"
+            if ! diff -q --strip-trailing-cr "$RUNNER_TEMP/$crate/table.toml" \
+                crates/msrv-floor-table/table.toml; then
+              echo "::error::table.toml changed, but version $published is already published"
+              exit 1
+            fi
+            echo "Version $published is already on crates.io"
           else
-            echo "::error::table.toml changed, but version $version is already published"
-            exit 1
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+          tag="table-v$version"
+          if git rev-parse --quiet --verify "refs/tags/$tag" > /dev/null; then
+            echo "Tag $tag already exists"
+          else
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
           fi
       - uses: rust-lang/crates-io-auth-action@v1
-        if: steps.check.outputs.tag
+        if: steps.check.outputs.publish
         id: auth
       - run: cargo publish --locked -p msrv-floor-table
-        if: steps.check.outputs.tag
+        if: steps.check.outputs.publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
       - run: gh api "repos/$REPO/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$SHA"
