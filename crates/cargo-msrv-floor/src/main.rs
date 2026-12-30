@@ -19,6 +19,10 @@ struct Args {
     #[arg(long, value_name = "PATH")]
     manifest_path: Option<PathBuf>,
 
+    /// Look for older dependency versions than those in Cargo.lock
+    #[arg(long)]
+    relax_deps: bool,
+
     /// Number of requirements to show
     #[arg(long, value_name = "N", default_value_t = 10)]
     top: usize,
@@ -27,16 +31,20 @@ struct Args {
 fn main() -> anyhow::Result<()> {
     let Cargo::MsrvFloor(args) = Cargo::parse();
     let table = Table::parse(msrv_floor_table::TABLE)?;
-    let analysis = analyze(args.manifest_path.as_deref(), &table)?;
+    let analysis = analyze(args.manifest_path.as_deref(), args.relax_deps, &table)?;
     for warning in &analysis.warnings {
         eprintln!("warning: {warning}");
     }
-    print!("{}", render(&analysis, &table.rust, args.top));
+    print!(
+        "{}",
+        render(&analysis, &table.rust, args.top, args.relax_deps)
+    );
     Ok(())
 }
 
-/// Formats the floor and the `top` highest requirements.
-fn render(analysis: &Analysis, table_rust: &Version, top: usize) -> String {
+/// Formats the floor and the `top` highest requirements. `relax_deps` tells
+/// whether older dependency versions have been tried.
+fn render(analysis: &Analysis, table_rust: &Version, top: usize, relax_deps: bool) -> String {
     let rows = rows(analysis);
     let mut sections = vec![match rows.first() {
         Some(row) => format!(
@@ -45,6 +53,9 @@ fn render(analysis: &Analysis, table_rust: &Version, top: usize) -> String {
         ),
         None => "floor: no requirement found".to_string(),
     }];
+    if let Some(note) = dependency_note(&rows, relax_deps) {
+        sections[0] += &note;
+    }
 
     let shown = &rows[..top.min(rows.len())];
     if !shown.is_empty() {
@@ -83,6 +94,28 @@ fn render(analysis: &Analysis, table_rust: &Version, top: usize) -> String {
         sections.push(notes.join("\n"));
     }
     sections.join("\n\n") + "\n"
+}
+
+/// Explains a floor that only the dependencies need. It is less certain than
+/// other evidence, because the project may work with other versions of them.
+fn dependency_note(rows: &[Row], relax_deps: bool) -> Option<String> {
+    // At the same version, dependencies come after the other evidence.
+    let highest = rows.first().filter(|row| is_dependency(row))?;
+    let locked = highest.first.0.ends_with("Cargo.lock");
+
+    let mut note = "\nset by dependencies".to_string();
+    if locked {
+        note += " in Cargo.lock";
+    }
+    if let Some(code) = rows.iter().find(|row| !is_dependency(row)) {
+        note += &format!("; your code needs >= {}", short(code.version));
+    }
+    if !locked {
+        note += "\nthis is an estimate: other dependency versions may need less";
+    } else if !relax_deps {
+        note += "\ntry --relax-deps to look for older dependency versions";
+    }
+    Some(note)
 }
 
 /// All findings with the same label, or all dependencies with the same version.
@@ -217,7 +250,7 @@ mod tests {
     #[test]
     fn renders_grouped_sorted_output() {
         assert_eq!(
-            render(&mixed(), &table_rust(), 1),
+            render(&mixed(), &table_rust(), 1, false),
             "floor: >= 1.80   (table: Rust 1.99.0)\n\n\
              1.80  std::sync::LazyLock  src/a.rs:3\n\n\
              ... 1 more (use --top to show more)\n\
@@ -228,7 +261,7 @@ mod tests {
     #[test]
     fn renders_extra_location_count() {
         assert_eq!(
-            render(&mixed(), &table_rust(), 2),
+            render(&mixed(), &table_rust(), 2, false),
             "floor: >= 1.80   (table: Rust 1.99.0)\n\n\
              1.80  std::sync::LazyLock  src/a.rs:3\n\
              1.65  let-else             src/b.rs:1 (+2)\n\n\
@@ -248,7 +281,7 @@ mod tests {
             ],
         );
         assert_eq!(
-            render(&analysis, &table_rust(), 10),
+            render(&analysis, &table_rust(), 10, false),
             "floor: >= 1.100   (table: Rust 1.99.0)\n\n\
              1.100   a                   src/a.rs:10\n\
              1.100   b                   src/a.rs:1\n\
@@ -275,7 +308,7 @@ mod tests {
             ],
         );
         assert_eq!(
-            render(&analysis, &table_rust(), 3),
+            render(&analysis, &table_rust(), 3, false),
             "floor: >= 1.85   (table: Rust 1.99.0)\n\n\
              1.85  edition 2024                       Cargo.toml\n\
              1.85  dependency clap 4.6.10 and 2 more  Cargo.lock\n\
@@ -287,7 +320,7 @@ mod tests {
     #[test]
     fn renders_only_the_floor_for_top_zero() {
         assert_eq!(
-            render(&mixed(), &table_rust(), 0),
+            render(&mixed(), &table_rust(), 0, false),
             "floor: >= 1.80   (table: Rust 1.99.0)\n\n\
              ... 2 more (use --top to show more)\n\
              skipped: 4 cfg-gated items\n"
@@ -295,13 +328,42 @@ mod tests {
     }
 
     #[test]
+    fn explains_floor_set_by_dependencies() {
+        let note = |file: &str, code: &[(&str, &str, &str, Option<u32>)], relax: bool| {
+            let mut findings = vec![("1.70.0", "dependency a 1.0.0", file, None)];
+            findings.extend_from_slice(code);
+            let output = render(&analysis(0, &findings), &table_rust(), 0, relax);
+            let (first, _) = output.split_once("\n\n").unwrap();
+            let (_, note) = first.split_once('\n').unwrap_or_default();
+            note.to_string()
+        };
+        let older = [("1.65.0", "let-else", "src/a.rs", Some(1))];
+        let same = [("1.70.0", "x", "src/a.rs", Some(1))];
+        let hint = "\ntry --relax-deps to look for older dependency versions";
+        let locked = "set by dependencies in Cargo.lock; your code needs >= 1.65";
+        assert_eq!(note("Cargo.lock", &older, false), format!("{locked}{hint}"));
+        // Relaxing was not possible.
+        assert_eq!(note("Cargo.lock", &older, true), locked);
+        assert_eq!(
+            note("Cargo.lock", &[], false),
+            format!("set by dependencies in Cargo.lock{hint}")
+        );
+        assert_eq!(
+            note("Cargo.toml", &older, true),
+            "set by dependencies; your code needs >= 1.65\n\
+             this is an estimate: other dependency versions may need less"
+        );
+        assert_eq!(note("Cargo.lock", &same, false), "");
+    }
+
+    #[test]
     fn renders_no_requirement() {
         assert_eq!(
-            render(&analysis(0, &[]), &table_rust(), 10),
+            render(&analysis(0, &[]), &table_rust(), 10, false),
             "floor: no requirement found\n"
         );
         assert_eq!(
-            render(&analysis(2, &[]), &table_rust(), 10),
+            render(&analysis(2, &[]), &table_rust(), 10, false),
             "floor: no requirement found\n\nskipped: 2 cfg-gated items\n"
         );
     }
@@ -311,7 +373,7 @@ mod tests {
         let mut analysis = analysis(0, &[("1.65.0", "let-else", "src/a.rs", Some(1))]);
         let file = PathBuf::from("other").join("src").join("a.rs");
         analysis.findings[0].location.file.clone_from(&file);
-        let output = render(&analysis, &table_rust(), 10);
+        let output = render(&analysis, &table_rust(), 10, false);
         assert!(
             output.ends_with(&format!("  {}:1\n", file.display())),
             "{output}"
@@ -322,6 +384,7 @@ mod tests {
     fn cli_defaults_top_to_ten() {
         let Cargo::MsrvFloor(args) = Cargo::parse_from(["cargo", "msrv-floor"]);
         assert_eq!(args.top, 10);
+        assert!(!args.relax_deps);
         assert_eq!(args.manifest_path, None);
     }
 }

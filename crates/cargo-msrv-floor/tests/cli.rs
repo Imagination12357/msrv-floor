@@ -42,7 +42,7 @@ fn analyzes_sources_and_metadata() {
         "#,
     )
     .unwrap();
-    let analysis = analyze(Some(&dir.path().join("Cargo.toml")), &table).unwrap();
+    let analysis = analyze(Some(&dir.path().join("Cargo.toml")), false, &table).unwrap();
     let mut labels: Vec<_> = analysis.findings.iter().map(|f| f.label.as_str()).collect();
     labels.sort();
     assert_eq!(labels, ["edition 2021", "std::sync::LazyLock"]);

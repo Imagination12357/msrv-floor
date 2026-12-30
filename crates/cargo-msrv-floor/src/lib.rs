@@ -84,15 +84,20 @@ pub struct Analysis {
 
 /// Analyzes the project of `manifest_path`, or of the current directory.
 ///
-/// Problems with single files or with dependencies become warnings.
-pub fn analyze(manifest_path: Option<&Path>, table: &Table) -> anyhow::Result<Analysis> {
+/// With `relax_deps`, looks for older dependency versions than those in the lock
+/// file. Problems with single files or with dependencies become warnings.
+pub fn analyze(
+    manifest_path: Option<&Path>,
+    relax_deps: bool,
+    table: &Table,
+) -> anyhow::Result<Analysis> {
     let mut project = project::load(manifest_path)?;
     let walk = walk::walk(&project.targets);
     for file in &walk.files {
         project.findings.extend(rules::scan(file, table));
     }
     let floor = project::highest(&project.findings).cloned();
-    project.add_dependencies(floor.as_ref());
+    project.add_dependencies(floor.as_ref(), relax_deps);
     let mut analysis = Analysis {
         root: project.root,
         findings: project.findings,

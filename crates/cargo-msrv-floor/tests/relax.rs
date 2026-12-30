@@ -70,11 +70,17 @@ impl Fixture {
         self
     }
 
+    /// Runs the tool with `--relax-deps`.
+    fn relax(&self, dir: &str, env: &[(&str, &Path)]) -> Output {
+        self.run(dir, &["--relax-deps"], env)
+    }
+
     /// Runs the tool in `dir`. Checks that no file was created or changed.
-    fn run_with(&self, dir: &str, env: &[(&str, &Path)]) -> Output {
+    fn run(&self, dir: &str, args: &[&str], env: &[(&str, &Path)]) -> Output {
         let before = snapshot(self.0.path());
         let output = Command::new(env!("CARGO_BIN_EXE_cargo-msrv-floor"))
             .args(["msrv-floor", "--top", "99"])
+            .args(args)
             .envs(env.iter().copied())
             .current_dir(self.path(dir))
             .output()
@@ -87,7 +93,7 @@ impl Fixture {
     /// Checks the rows of the report and that there is no warning.
     #[track_caller]
     fn assert_rows(&self, dir: &str, expected: &[&str]) {
-        let output = self.run_with(dir, &[]);
+        let output = self.relax(dir, &[]);
         assert_eq!(String::from_utf8_lossy(&output.stderr), "");
         assert_eq!(rows(&output), expected);
     }
@@ -110,7 +116,8 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 fn rows(output: &Output) -> Vec<String> {
     let stdout = std::str::from_utf8(&output.stdout).unwrap();
     let words = |line: &str| line.split_whitespace().collect::<Vec<_>>().join(" ");
-    stdout.lines().skip(2).map(words).collect()
+    let rows = stdout.split_once("\n\n").map_or("", |(_, rows)| rows);
+    rows.lines().map(words).collect()
 }
 
 fn package(name: &str, rest: &str) -> String {
@@ -188,7 +195,7 @@ fn falls_back_to_lockfile_with_warning() {
     let missing = locked.path("missing");
     let no_temp_dir = ["TMP", "TEMP", "TMPDIR"].map(|name| (name, missing.as_path()));
 
-    let output = locked.run_with("p", &no_temp_dir);
+    let output = locked.relax("p", &no_temp_dir);
     assert_eq!(rows(&output), ["1.90 dependency dep 1.3.0 Cargo.lock"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -198,7 +205,7 @@ fn falls_back_to_lockfile_with_warning() {
     assert_eq!(stderr.matches("warning:").count(), 1, "{stderr}");
 
     let unlocked = Fixture::new(&[("p/Cargo.toml", &manifest)], REGISTRY);
-    let output = unlocked.run_with("p", &no_temp_dir);
+    let output = unlocked.relax("p", &no_temp_dir);
     assert!(rows(&output).is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -207,12 +214,54 @@ fn falls_back_to_lockfile_with_warning() {
     );
 }
 
+#[test]
+fn uses_only_the_lockfile_by_default() {
+    let manifest = package("p", "[dependencies]\ndep = \"1\"");
+    // A resolution would need a temporary directory.
+    let locked = Fixture::new(&[("p/Cargo.toml", &manifest)], REGISTRY).lock();
+    let missing = locked.path("missing");
+    let no_temp_dir = ["TMP", "TEMP", "TMPDIR"].map(|name| (name, missing.as_path()));
+    let output = locked.run("p", &[], &no_temp_dir);
+    assert_eq!(rows(&output), ["1.90 dependency dep 1.3.0 Cargo.lock"]);
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+
+    let unlocked = Fixture::new(&[("p/Cargo.toml", &manifest)], REGISTRY);
+    let output = unlocked.run("p", &[], &[]);
+    assert!(rows(&output).is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "warning: skipped dependencies, try --relax-deps: Cargo.lock not found\n"
+    );
+}
+
+#[test]
+fn explains_a_floor_set_by_dependencies() {
+    let notes = |manifest: &str, args: &[&str]| {
+        let fixture = Fixture::new(&[("p/Cargo.toml", manifest)], REGISTRY).lock();
+        let output = fixture.run("p", args, &[]);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let first = stdout.split("\n\n").next().unwrap().to_string();
+        first.lines().skip(1).collect::<Vec<_>>().join("\n")
+    };
+    let manifest = package("p", "edition = \"2021\"\n[dependencies]\ndep = \"1\"");
+    assert_eq!(
+        notes(&manifest, &[]),
+        "set by dependencies in Cargo.lock; your code needs >= 1.56\n\
+         try --relax-deps to look for older dependency versions"
+    );
+    assert_eq!(
+        notes(&manifest, &["--relax-deps"]),
+        "set by dependencies; your code needs >= 1.56\n\
+         this is an estimate: other dependency versions may need less"
+    );
+}
+
 /// Cargo also prints warnings and its progress.
 #[test]
 fn shows_only_the_error_of_cargo() {
     let manifest = package("p", "unknown = 1\n[dependencies]\ndep = \"9\"");
     let fixture = Fixture::new(&[("p/Cargo.toml", &manifest)], REGISTRY);
-    let output = fixture.run_with("p", &[]);
+    let output = fixture.relax("p", &[]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.starts_with(

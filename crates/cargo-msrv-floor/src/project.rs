@@ -69,37 +69,40 @@ pub fn load(manifest_path: Option<&Path>) -> anyhow::Result<Project> {
 impl Project {
     /// Adds the requirements of the dependencies. Problems only produce a warning.
     ///
-    /// The versions in the lock file are not evidence if the manifests allow
-    /// older ones, so those are tried first. `floor` is the highest requirement
-    /// so far. Dependencies that need no more than that are left as they are.
-    pub fn add_dependencies(&mut self, floor: Option<&Version>) {
+    /// The versions come from the lock file. With `relax`, older ones that the
+    /// manifests allow are tried if the locked ones need more than `floor`, the
+    /// highest requirement so far.
+    pub fn add_dependencies(&mut self, floor: Option<&Version>, relax: bool) {
         if !self.has_dependencies() {
             return;
         }
-        let locked = self.locked_dependencies();
-        let relaxed = match &locked {
-            Ok(locked) if highest(locked) <= floor => None,
-            _ => {
-                let limit = locked.as_ref().ok().and_then(|locked| highest(locked));
-                Some(self.relaxed_dependencies(floor, limit))
+        let findings = match self.locked_dependencies() {
+            Ok(locked) if relax && highest(&locked) > floor => {
+                match self.relaxed_dependencies(floor, highest(&locked)) {
+                    Ok(relaxed) if highest(&relaxed) <= highest(&locked) => relaxed,
+                    Ok(_) => locked,
+                    Err(error) => {
+                        self.warnings.push(format!(
+                            "used the dependency versions in Cargo.lock, older ones may be possible: {error:#}"
+                        ));
+                        locked
+                    }
+                }
             }
-        };
-        let findings = match (locked, relaxed) {
-            (Ok(locked), None) => locked,
-            (Ok(locked), Some(Ok(relaxed))) if highest(&relaxed) > highest(&locked) => locked,
-            (_, Some(Ok(relaxed))) => relaxed,
-            (Ok(locked), Some(Err(error))) => {
-                self.warnings.push(format!(
-                    "used the dependency versions in Cargo.lock, older ones may be possible: {error:#}"
-                ));
-                locked
-            }
-            (Err(locked), Some(Err(error))) => {
+            Ok(locked) => locked,
+            Err(locked) if relax => match self.relaxed_dependencies(floor, None) {
+                Ok(relaxed) => relaxed,
+                Err(error) => {
+                    self.warnings
+                        .push(format!("skipped dependencies: {locked:#}; {error:#}"));
+                    return;
+                }
+            },
+            Err(error) => {
                 self.warnings
-                    .push(format!("skipped dependencies: {locked:#}; {error:#}"));
+                    .push(format!("skipped dependencies, try --relax-deps: {error:#}"));
                 return;
             }
-            (Err(_), None) => unreachable!("only a usable lock file makes relaxing unnecessary"),
         };
         self.findings.extend(findings);
     }

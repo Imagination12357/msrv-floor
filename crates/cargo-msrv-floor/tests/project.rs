@@ -55,7 +55,7 @@ impl Fixture {
         let before = snapshot(self.0.path());
         let mut project = load(Some(&self.path(manifest))).unwrap();
         let edition = project.findings.iter().map(|f| &f.version).max().cloned();
-        project.add_dependencies(edition.as_ref());
+        project.add_dependencies(edition.as_ref(), true);
         assert!(before == snapshot(self.0.path()), "files were modified");
         project
     }
