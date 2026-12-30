@@ -327,9 +327,9 @@ RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="-Z unstable-options --output-format json" \
 
 - [ ] **Step 1:** `toolchains.rs`에 `#[ignore]` 테스트를 쓴다. 규칙별 양성 샘플이 표의 버전에서 성공하고 직전 minor에서 실패하는지 `rustc +X --emit=metadata`로 확인한다. `let_chains`, `async_closure`의 edition은 각각 2024, 2021이다.
 - [ ] **Step 2:** `cargo test -- --ignored` → PASS (필요한 툴체인을 `rustup`으로 설치한다)
-- [ ] **Step 3:** `ci.yml`: push·PR마다 `cargo test`와 `cargo clippy -- -D warnings`
+- [ ] **Step 3:** `ci.yml`: push·PR마다 `cargo test`와 `cargo clippy -- -D warnings`, commit `"ci: add test workflow"`
 - [ ] **Step 4:** `table.yml`의 갱신 job: 매주 실행. 먼저 최신 stable 버전을 확인해 `table.toml`의 `rust`와 같으면 아무것도 받지 않고 성공으로 끝낸다. 다르면 stable의 `rust-src`와 해당 태그의 `accepted.rs`를 받아 Task 6의 명령으로 JSON을 만들고 `table-gen`을 돌린다. 표가 바뀌면 patch를 올리고 `+rust.X.Y.Z`를 갱신한다. 같은 job에서 테스트한 뒤 PR을 만든다 (`GITHUB_TOKEN`으로 만든 PR은 CI를 다시 띄우지 않는다). 규칙 없는 feature 목록을 PR 본문에 넣는다.
-- [ ] **Step 5:** `release.yml`: trusted publishing으로 배포하며 job은 둘이다. 도구 job은 사람이 `vX.Y.Z` 태그를 push할 때만 실행한다. 태그가 `Cargo.toml` 버전과 다르면 실패하고, 같으면 crates.io에 배포한 뒤 GitHub Release를 만든다. 표 job은 main의 `crates/msrv-floor-table/table.toml`이 바뀔 때 실행한다. `Cargo.toml` 버전의 태그 `table-v0.1.N+rust.X.Y.Z`가 없으면 배포하고 태그를 만든다. 태그가 있으면 그 태그의 `table.toml`과 비교해, 같으면 건너뛰고 다르면 실패한다 (버전을 올리지 않은 것이다). 표의 GitHub Release는 만들지 않는다. 도구가 새 표 형식을 요구하면 표를 먼저 배포한다. 최초 배포는 사람이 한다.
-- [ ] **Step 6:** `README.md`에 사용법, 하한의 의미, `cargo install --force` 안내를 쓴다.
+- [ ] **Step 5:** `release.yml`: trusted publishing으로 배포하며 job은 둘이다. 도구 job은 사람이 `vX.Y.Z` 태그를 push할 때만 실행한다. 태그가 `Cargo.toml` 버전과 다르면 실패하고, 같으면 crates.io에 배포한 뒤 GitHub Release를 만든다. 표 job은 main의 `crates/msrv-floor-table/table.toml`이 바뀔 때 실행한다. `Cargo.toml` 버전의 태그 `table-v0.1.N+rust.X.Y.Z`가 없으면 배포하고 태그를 만든다. 태그가 있으면 그 태그의 `table.toml`과 비교해, 같으면 건너뛰고 다르면 실패한다 (버전을 올리지 않은 것이다). 표의 GitHub Release는 만들지 않는다. 도구가 새 표 형식을 요구하면 표를 먼저 배포한다. 최초 배포는 사람이 한다. Commit `"ci: add release workflow"`
+- [ ] **Step 6:** `README.md`에 사용법, 하한의 의미, `cargo install --force` 안내를 쓴다. Commit `"docs: add README"`
 - [ ] **Step 7:** 실제 크레이트 3개 이상에서 결과가 `cargo msrv find` 값 이하인지 확인한다. 넘으면 오탐이므로 실패 테스트를 추가하고 고친다.
-- [ ] **Step 8:** commit `"ci: add CI, table automation and docs"`
+- [ ] **Step 8:** 남은 `table.yml`과 `toolchains.rs`를 commit `"ci: add table update workflow"`
