@@ -28,6 +28,8 @@ pub struct SourcePackage {
     /// Names among `std`, `core` and `alloc` that `Cargo.toml` gives to another
     /// crate.
     pub renamed_crates: Vec<String>,
+    /// Other names that `Cargo.toml` gives to the `rustversion` crate.
+    pub rustversion_crates: Vec<String>,
 }
 
 pub struct SourceFile {
@@ -104,7 +106,7 @@ fn walk_package(package: &SourcePackage, walk: &mut Walk, seen: &mut HashSet<Pat
         let mut cleaner = Cleaner {
             path: &path,
             scope,
-            rustversion: RustversionNames::find(&ast),
+            rustversion: RustversionNames::find(&ast, &package.rustversion_crates),
             skipped_cfg: 0,
             renamed_crates: Vec::new(),
             modules: Vec::new(),
@@ -170,7 +172,7 @@ struct RustversionNames {
 }
 
 impl RustversionNames {
-    fn find(file: &syn::File) -> Self {
+    fn find(file: &syn::File, renamed: &[String]) -> Self {
         /// Lists the imports at any depth.
         #[derive(Default)]
         struct Finder(Vec<(Vec<String>, ImportKind)>);
@@ -193,9 +195,10 @@ impl RustversionNames {
         visit::visit_file(&mut finder, file);
 
         let mut names = RustversionNames {
-            crates: HashSet::from(["rustversion".to_string()]),
+            crates: renamed.iter().cloned().collect(),
             macros: HashSet::new(),
         };
+        names.crates.insert("rustversion".to_string());
         // An import can use the name of a later one.
         let mut changed = true;
         while changed {

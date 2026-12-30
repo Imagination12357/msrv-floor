@@ -280,6 +280,21 @@ fn removes_rustversion_nodes() {
 }
 
 #[test]
+fn removes_nodes_of_a_renamed_rustversion() {
+    let package = SourcePackage {
+        rustversion_crates: vec!["rv".to_string()],
+        ..SourcePackage::default()
+    };
+    let source = "#[rv::since(1.80)] fn gated() {} #[rustversion::since(1.80)] fn gated() {}
+        use rv::before; #[before(1.80)] fn gated() {} #[other::since(1.80)] fn kept() {}";
+    let (_dir, walk) = walk_package(&[("lib.rs", source)], package);
+    let source = walk.files[0].ast.to_token_stream().to_string();
+    assert!(!source.contains("gated"), "{source}");
+    assert!(source.contains("kept"), "{source}");
+    assert_eq!(walk.skipped_cfg, 3);
+}
+
+#[test]
 fn removes_test_and_bench_functions() {
     let (_dir, walk) = walk_files(&[(
         "lib.rs",

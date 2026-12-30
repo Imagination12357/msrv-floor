@@ -165,10 +165,15 @@ const STD_WORKSPACE_CRATES: [&str; 3] = [
 
 fn source_package(package: &Package) -> SourcePackage {
     let targets: Vec<&Target> = package.targets.iter().filter(|t| is_built(t)).collect();
-    let renamed_crates = package
-        .dependencies
-        .iter()
-        .filter(|dependency| dependency.kind != DependencyKind::Development)
+    let dependencies = || {
+        let dependencies = package.dependencies.iter();
+        dependencies.filter(|dependency| dependency.kind != DependencyKind::Development)
+    };
+    let rustversion_crates = dependencies()
+        .filter(|dependency| dependency.name == "rustversion")
+        .filter_map(|dependency| Some(dependency.rename.as_ref()?.replace('-', "_")))
+        .collect();
+    let renamed_crates = dependencies()
         .filter(|dependency| !STD_WORKSPACE_CRATES.contains(&dependency.name.as_str()))
         .map(|dependency| dependency.rename.as_ref().unwrap_or(&dependency.name))
         .filter(|name| STD_CRATES.contains(&name.as_str()))
@@ -177,6 +182,7 @@ fn source_package(package: &Package) -> SourcePackage {
     SourcePackage {
         edition_2015: targets.iter().any(|t| t.edition == Edition::E2015),
         renamed_crates,
+        rustversion_crates,
         targets: targets.iter().map(|t| t.src_path.clone().into()).collect(),
     }
 }

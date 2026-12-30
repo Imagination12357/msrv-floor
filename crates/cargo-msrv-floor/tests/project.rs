@@ -177,6 +177,27 @@ fn reads_what_changes_the_meaning_of_std_names() {
 }
 
 #[test]
+fn reads_other_names_of_rustversion() {
+    let manifest = package(
+        "a",
+        r#"
+        [dependencies]
+        rustversion = "1"
+        [build-dependencies]
+        rustversion-compat = { package = "rustversion", version = "1" }
+        [dev-dependencies]
+        dev = { package = "rustversion", version = "1" }
+        "#,
+    );
+    let fixture = Fixture::new(&[("a/Cargo.toml", &manifest)]);
+    let project = load(Some(&fixture.path("a/Cargo.toml"))).unwrap();
+    assert_eq!(
+        project.packages[0].rustversion_crates,
+        ["rustversion_compat"]
+    );
+}
+
+#[test]
 fn trusts_only_the_real_workspace_crates_of_std() {
     let manifest = package(
         "a",
