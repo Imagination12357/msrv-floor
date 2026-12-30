@@ -20,17 +20,18 @@ Run it in a Cargo project. This is the output for this repository:
 $ cargo msrv-floor --top 3
 floor: >= 1.85   (table: Rust 1.101.0)
 
-1.85  edition 2024                                  crates/cargo-msrv-floor/Cargo.toml (+2)
-1.85  dependency clap 4.6.10 and 14 more            Cargo.lock
-1.83  dependency icu_collections 2.1.1 and 10 more  Cargo.lock
+1.85  edition 2024                                                        crates/cargo-msrv-floor/Cargo.toml (+2)
+1.85  dependency clap 4.6.10 and 14 more                                  Cargo.lock
+1.83  dependency icu_collections 2.1.1 (from cargo_metadata) and 10 more  Cargo.lock
 
 ... 26 more (use --top to show more)
 skipped: 2 cfg-gated items
 ```
 
-`(+2)` means two more places with the same requirement. Options:
+`(+2)` means two more places with the same requirement. `(from cargo_metadata)` means that the direct dependency `cargo_metadata` needs this one. Options:
 
 - `--manifest-path <PATH>`: the `Cargo.toml` of the project. By default it is searched for from the current directory.
+- `--relax-deps`: look for older dependency versions than those in `Cargo.lock`. See below.
 - `--top <N>`: the number of requirements to show. The default is 10.
 
 ## What the floor means
@@ -44,9 +45,39 @@ The floor is the highest version required by:
 - the edition
 - the `rust-version` of dependencies
 
-Newer versions of dependencies often need a newer Rust. If the versions in `Cargo.lock` would raise the floor, the tool looks for older ones that `Cargo.toml` allows. It does this in a temporary directory, may use the network, and does not change your project. The report shows `Cargo.toml` for versions found this way, and `Cargo.lock` for locked versions. If the search fails, it uses the locked versions and prints a warning.
+Only normal and build dependencies with default features on the current platform count.
 
-The search relies on Cargo to choose versions, and Cargo may miss a combination that supports an even older Rust. The part of the floor that comes from dependencies can therefore be too high. Only normal and build dependencies with default features on the current platform count.
+### Dependencies
+
+Newer versions of dependencies often need a newer Rust. By default, the tool uses the versions in `Cargo.lock`, so the floor is for a build with that lockfile. Without a lockfile, dependencies are not checked. If the dependencies need a newer Rust than your code does, the report says so:
+
+```text
+floor: >= 1.85   (table: Rust 1.101.0)
+set by dependencies in Cargo.lock; your code needs >= 1.56
+try --relax-deps to look for older dependency versions
+
+1.85  dependency clap 4.6.10 and 7 more                Cargo.lock
+1.71  dependency serde 1.0.230 (from toml) and 3 more  Cargo.lock
+
+... 9 more (use --top to show more)
+```
+
+With `--relax-deps`, the tool looks for older versions that `Cargo.toml` allows. The same project then gives:
+
+```text
+floor: >= 1.65   (table: Rust 1.101.0)
+set by dependencies; your code needs >= 1.56
+this is an estimate: other dependency versions may need less
+
+1.65  dependency anstyle 1.0.8 (from clap) and 10 more  Cargo.toml
+1.64  dependency anstream 0.3.2 (from clap) and 4 more  Cargo.toml
+
+... 8 more (use --top to show more)
+```
+
+This does not change your project, but it takes longer and may use the network. The result is an estimate. Cargo chooses the versions and may miss a combination that supports an even older Rust. If the search fails, the tool uses `Cargo.lock` and prints a warning.
+
+### Limits
 
 These are not checked:
 
