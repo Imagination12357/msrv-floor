@@ -196,7 +196,12 @@ fn removes_cfg_nodes_of_every_kind() {
 fn removes_test_and_bench_functions() {
     let (_dir, walk) = walk_files(&[(
         "lib.rs",
-        "#[test] fn gated() {} #[bench] fn gated(b: &mut Bencher) {} fn kept() {}",
+        r#"
+        #[test] fn gated() {}
+        #[bench] fn gated(b: &mut Bencher) {}
+        #[tokio::test(flavor = "multi_thread")] async fn gated() {}
+        #[test::kept] fn kept() {}
+        "#,
     )]);
     let source = walk.files[0].ast.to_token_stream().to_string();
     assert!(!source.contains("gated"), "{source}");

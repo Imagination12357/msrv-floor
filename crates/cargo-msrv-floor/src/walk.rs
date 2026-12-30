@@ -316,10 +316,12 @@ fn is_gated_expr(expr: &Expr) -> bool {
     is_gated(expr_attrs(expr)) || leftmost.is_some_and(|e| is_gated_expr(e))
 }
 
+/// Matches `#[test]`, `#[bench]` and external ones such as `#[tokio::test]`.
 fn is_test(attrs: &[Attribute]) -> bool {
     attrs
         .iter()
-        .any(|attr| attr.path().is_ident("test") || attr.path().is_ident("bench"))
+        .filter_map(|attr| attr.path().segments.last())
+        .any(|name| name.ident == "test" || name.ident == "bench")
 }
 
 /// Returns the value of `#[path = "..."]`.
