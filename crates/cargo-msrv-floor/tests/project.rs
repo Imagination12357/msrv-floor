@@ -153,6 +153,38 @@ fn lists_only_built_targets() {
 }
 
 #[test]
+fn lists_binaries_that_default_features_enable() {
+    let bin = |name: &str, features: &str| {
+        format!(
+            "[[bin]]\nname = \"{name}\"\npath = \"{name}.rs\"\nrequired-features = {features}\n"
+        )
+    };
+    let manifest = [
+        package("a", "edition = \"2021\"\n"),
+        "[features]\ndefault = [\"f\", \"weak?/x\", \"strong/x\"]\nf = [\"g\"]\ng = []\noff = []\n"
+            .into(),
+        "[dependencies]\nweak = { path = \"../dep\", package = \"dep\", optional = true }\n".into(),
+        "strong = { path = \"../dep\", package = \"dep\", optional = true }\n".into(),
+        bin("on", "[\"f\", \"g\"]"),
+        bin("on_dependency", "[\"strong\"]"),
+        bin("off", "[\"f\", \"off\"]"),
+        bin("off_dependency", "[\"weak\"]"),
+    ]
+    .concat();
+    let fixture = Fixture::new(&[
+        ("a/Cargo.toml", &manifest),
+        ("dep/Cargo.toml", &external("dep", "[features]\nx = []")),
+    ]);
+    let project = load(Some(&fixture.path("a/Cargo.toml"))).unwrap();
+    let targets: BTreeSet<_> = project.packages[0]
+        .targets
+        .iter()
+        .map(|t| t.file_stem().unwrap().to_str().unwrap())
+        .collect();
+    assert_eq!(targets, BTreeSet::from(["lib", "on", "on_dependency"]));
+}
+
+#[test]
 fn reads_what_changes_the_meaning_of_std_names() {
     let manifest = package(
         "a",

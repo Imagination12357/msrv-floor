@@ -164,7 +164,12 @@ const STD_WORKSPACE_CRATES: [&str; 3] = [
 ];
 
 fn source_package(package: &Package) -> SourcePackage {
-    let targets: Vec<&Target> = package.targets.iter().filter(|t| is_built(t)).collect();
+    let features = default_features(package);
+    let targets: Vec<&Target> = package
+        .targets
+        .iter()
+        .filter(|target| is_built(target, &features))
+        .collect();
     let dependencies = || {
         let dependencies = package.dependencies.iter();
         dependencies.filter(|dependency| dependency.kind != DependencyKind::Development)
@@ -198,15 +203,38 @@ fn crate_name(dependency: &Dependency) -> String {
     renamed.unwrap_or_else(|| dependency.name.clone())
 }
 
+/// Lists the features that are enabled by default.
+fn default_features(package: &Package) -> BTreeSet<&str> {
+    let mut enabled = BTreeSet::new();
+    let mut open = vec!["default"];
+    while let Some(feature) = open.pop() {
+        if !enabled.insert(feature) {
+            continue;
+        }
+        open.extend(
+            package
+                .features
+                .get(feature)
+                .into_iter()
+                .flatten()
+                .map(String::as_str),
+        );
+        // `a/b` also enables the optional dependency `a`, but `a?/b` does not.
+        open.extend(feature.split_once('/').map(|(dependency, _)| dependency));
+    }
+    enabled
+}
+
 /// Returns whether a plain `cargo build` compiles this target.
-fn is_built(target: &Target) -> bool {
+fn is_built(target: &Target, features: &BTreeSet<&str>) -> bool {
     let is_test = target.kind.iter().any(|kind| {
         matches!(
             kind,
             TargetKind::Bench | TargetKind::Example | TargetKind::Test | TargetKind::Unknown(_)
         )
     });
-    !is_test && target.required_features.is_empty()
+    let mut required = target.required_features.iter();
+    !is_test && required.all(|feature| features.contains(feature.as_str()))
 }
 
 fn edition_floor(package: &Package) -> Option<Finding> {
