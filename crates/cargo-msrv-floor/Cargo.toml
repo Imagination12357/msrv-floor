@@ -9,7 +9,7 @@ license = "MIT OR Apache-2.0"
 anyhow = "1"
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
-syn = { version = "2", features = ["full", "visit-mut"] }
+syn = { version = "3", features = ["full", "visit-mut"] }
 toml = "1"
 
 [dev-dependencies]

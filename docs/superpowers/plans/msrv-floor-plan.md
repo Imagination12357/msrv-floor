@@ -6,7 +6,7 @@
 
 **Architecture:** `msrv-floor-table`은 TOML 문자열을 내보낸다. `cargo-msrv-floor`는 `syn`으로 소스를 읽고 `cargo metadata`로 edition과 의존성을 확인한다. `table-gen`(비배포)이 `std`의 rustdoc JSON으로 표를 생성한다.
 
-**Tech Stack:** stable Rust, `syn` 2 (`full`, `visit`), `proc-macro2` (`span-locations`), `serde`, `toml`, `clap` 4, `cargo_metadata`, `semver`, `anyhow`, `rustdoc-types`(`table-gen`만, JSON format 61에 맞는 버전 고정), 테스트용 `tempfile`
+**Tech Stack:** stable Rust, `syn` 3 (`full`, `visit`), `proc-macro2` (`span-locations`), `serde`, `toml`, `clap` 4, `cargo_metadata`, `semver`, `anyhow`, `rustdoc-types`(`table-gen`만, JSON format 61에 맞는 버전 고정), 테스트용 `tempfile`
 
 **Spec:** `msrv-floor-design.md` (저장소의 `docs/superpowers/specs/`에 함께 커밋한다)
 
