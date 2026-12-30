@@ -113,3 +113,160 @@ fn ignores_feature_missing_from_table() {
     let source = "fn f() { let Some(x) = y else { return }; }";
     assert!(scan_with(r#"rust = "1.99.0""#, source).is_empty());
 }
+
+const APIS: &str = r#"
+    rust = "1.99.0"
+    api = [
+        { path = "std::sync::LazyLock", version = "1.80.0" },
+        { path = "std::sync::LazyLock::new", version = "1.80.0" },
+        { path = "std::sync::LazyLock::get", version = "1.94.0" },
+        { path = "std::thread", version = "1.0.0" },
+        { path = "std::thread::scope", version = "1.63.0" },
+        { path = "alloc::sync::LazyLock", version = "1.80.0" },
+        { path = "core::error", version = "1.81.0" },
+    ]
+"#;
+
+/// Checks the `(label, line)` of every finding.
+#[track_caller]
+fn assert_apis(source: &str, expected: &[(&str, u32)]) {
+    let findings = scan_with(APIS, source);
+    let actual: Vec<_> = summary(&findings)
+        .into_iter()
+        .map(|(label, _, line)| (label, line))
+        .collect();
+    assert_eq!(actual, expected, "{source}");
+}
+
+const LAZY: &str = "std::sync::LazyLock";
+
+#[test]
+fn matches_full_path() {
+    // The shortest path wins when versions are equal.
+    assert_apis("fn f() {\n std::sync::LazyLock::new(g); }", &[(LAZY, 2)]);
+    assert_apis("type A = ::std::sync::LazyLock<u8>;", &[(LAZY, 1)]);
+    assert_apis("impl core::error::Error for S {}", &[("core::error", 1)]);
+    let findings = scan_with(APIS, "fn f() { std::sync::LazyLock::get(x); }");
+    assert_eq!(
+        summary(&findings),
+        [("std::sync::LazyLock::get", Version::new(1, 94, 0), 1)]
+    );
+}
+
+#[test]
+fn matches_through_use_alias() {
+    assert_apis(
+        "use std::sync::LazyLock as L;\nfn f() { L::new(g); }",
+        &[(LAZY, 1), (LAZY, 2)],
+    );
+    assert_apis(
+        "fn f() { sync::LazyLock::new(g); }\nuse std::sync;",
+        &[(LAZY, 1)],
+    );
+    assert_apis(
+        "use std::{fmt,\n sync::{self, LazyLock as L}};\ntype A = L<sync::LazyLock<u8>>;",
+        &[(LAZY, 2), (LAZY, 3), (LAZY, 3)],
+    );
+    assert_apis(
+        "use std as s; use s::sync as t; type A = t::LazyLock<u8>;",
+        &[(LAZY, 1)],
+    );
+    assert_apis(
+        "extern crate alloc; extern crate std as s; type A = (alloc::sync::LazyLock, s::sync::LazyLock);",
+        &[("alloc::sync::LazyLock", 1), (LAZY, 1)],
+    );
+}
+
+#[test]
+fn counts_unused_import() {
+    assert_apis("use std::sync::LazyLock;", &[(LAZY, 1)]);
+    assert_apis("pub use std::sync::LazyLock as _;", &[(LAZY, 1)]);
+}
+
+#[test]
+fn ignores_local_definition() {
+    assert_apis("struct LazyLock; type A = LazyLock;", &[]);
+    assert_apis("use std::sync; mod m { type A = sync::LazyLock; }", &[]);
+    assert_apis(
+        "use std::sync; fn f() { mod sync {} sync::LazyLock::new(g); }",
+        &[],
+    );
+    assert_apis(
+        "use std::sync; fn f<sync>() { sync::LazyLock::new(g); }",
+        &[],
+    );
+    assert_apis(
+        "use std::sync; impl<sync> S { fn f() { sync::LazyLock::new(g); } }",
+        &[],
+    );
+    // Functions and variables live in another namespace.
+    assert_apis(
+        "use std::sync; fn sync() { let sync = 1; sync::LazyLock::new(g); }",
+        &[(LAZY, 1)],
+    );
+}
+
+#[test]
+fn ignores_local_std_module() {
+    assert_apis(
+        "mod std { pub mod sync { pub struct LazyLock; } } type A = std::sync::LazyLock;",
+        &[],
+    );
+    assert_apis("mod std; use std::sync::LazyLock;", &[]);
+    assert_apis("use core2 as core; type A = core::error::Error;", &[]);
+    // `::std` is always the real crate, and child modules do not inherit names.
+    assert_apis("mod std; use ::std::sync::LazyLock;", &[(LAZY, 1)]);
+    assert_apis("mod std; mod m { use std::sync::LazyLock; }", &[(LAZY, 1)]);
+}
+
+#[test]
+fn ignores_crate_import() {
+    assert_apis(
+        "use crate::x::LazyLock; fn f() { LazyLock::new(g); crate::std::sync::LazyLock; }",
+        &[],
+    );
+    assert_apis("use self::std::sync::LazyLock;", &[]);
+    assert_apis("use super::std::sync::LazyLock;", &[]);
+    // A local import hides the outer one, only inside its block.
+    assert_apis(
+        "use std::sync;\nfn f() { use loom::sync; sync::LazyLock::new(g); }\nfn h() { sync::LazyLock::new(g); }",
+        &[(LAZY, 3)],
+    );
+}
+
+#[test]
+fn resolves_block_scopes() {
+    assert_apis(
+        "fn f() {\n { sync::LazyLock::new(g); }\n use std::sync; }\nfn h() { sync::LazyLock::new(g); }",
+        &[(LAZY, 2)],
+    );
+}
+
+#[test]
+fn ignores_glob_and_method() {
+    assert_apis(
+        "use std::sync::*; fn f() { LazyLock::new(g); x.get(); }",
+        &[],
+    );
+    // The module of a glob is still named.
+    assert_apis("use core::error::*;", &[("core::error", 1)]);
+    // A glob in a block may hide an outer import.
+    assert_apis(
+        "use std::sync; fn f() { use x::*; sync::LazyLock::new(g); }",
+        &[],
+    );
+    // `alloc` is a common module name, so a glob may bring in another one.
+    assert_apis("use super::*; type A = alloc::sync::LazyLock;", &[]);
+    assert_apis("use super::*; type A = std::sync::LazyLock;", &[(LAZY, 1)]);
+}
+
+#[test]
+fn ignores_conflicting_and_cyclic_imports() {
+    assert_apis("use std::sync; use x::sync; type A = sync::LazyLock;", &[]);
+    assert_apis("use a::b as c; use c::d as a; type A = a::B;", &[]);
+}
+
+#[test]
+fn ignores_attributes() {
+    assert_apis("#[core::error::x] fn f() {}", &[]);
+}

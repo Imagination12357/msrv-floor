@@ -1,15 +1,24 @@
-//! Finds syntax that needs a minimum Rust version.
+//! Finds syntax and standard library paths that need a minimum Rust version.
+//!
+//! Names are resolved within one file. Whenever a name could refer to something
+//! outside the standard library, nothing is reported.
+
+use std::collections::HashMap;
+use std::mem;
 
 use proc_macro2::Span;
+use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, BinOp, Expr, ExprBinary, ExprClosure, ExprConst, ItemTrait, Local, ReturnType,
-    TraitItem, TypeImplTrait,
+    Attribute, BinOp, Block, Expr, ExprBinary, ExprClosure, ExprConst, ExprPath, GenericParam,
+    Generics, Ident, ImplItemFn, Item, ItemEnum, ItemFn, ItemImpl, ItemMod, ItemStruct, ItemTrait,
+    ItemTraitAlias, ItemType, ItemUnion, ItemUse, Local, Path, ReturnType, Stmt, TraitItem,
+    TraitItemFn, TypeImplTrait, UseTree,
 };
 
 use crate::walk::SourceFile;
-use crate::{Finding, Location, Table};
+use crate::{Finding, Location, Table, Version};
 
 /// Table names of the language features that `scan` can detect.
 pub const RULES: &[&str] = &[
@@ -28,6 +37,7 @@ pub fn scan(file: &SourceFile, table: &Table) -> Vec<Finding> {
         file,
         table,
         findings: Vec::new(),
+        scopes: vec![Scope::new(file.ast.items.iter())],
     };
     scanner.visit_file(&file.ast);
     scanner.findings
@@ -37,21 +47,96 @@ struct Scanner<'a> {
     file: &'a SourceFile,
     table: &'a Table,
     findings: Vec<Finding>,
+    /// The scopes of the current module, innermost last.
+    scopes: Vec<Scope>,
 }
 
 impl Scanner<'_> {
+    fn report(&mut self, version: &Version, label: &str, span: Span) {
+        self.findings.push(Finding {
+            version: version.clone(),
+            label: label.to_string(),
+            location: Location {
+                file: self.file.path.clone(),
+                line: u32::try_from(span.start().line).ok(),
+            },
+        });
+    }
+
     /// Reports a language feature, unless the table does not know it.
     fn feature(&mut self, name: &str, label: &str, span: Span) {
         if let Some(version) = self.table.features.get(name) {
-            self.findings.push(Finding {
-                version: version.clone(),
-                label: label.to_string(),
-                location: Location {
-                    file: self.file.path.clone(),
-                    line: u32::try_from(span.start().line).ok(),
-                },
-            });
+            self.report(version, label, span);
         }
+    }
+
+    /// Reports the newest item on a standard library path, if there is one.
+    fn api(&mut self, path: &NamePath, span: Span) {
+        let Some(names) = self.resolve(path, self.scopes.len(), MAX_IMPORT_CHAIN) else {
+            return;
+        };
+        let mut newest: Option<(&Version, String)> = None;
+        for end in 2..=names.len() {
+            let prefix = names[..end].join("::");
+            let version = self.table.apis.get(&prefix);
+            if let Some(version) =
+                version.filter(|v| newest.as_ref().is_none_or(|(newest, _)| v > newest))
+            {
+                newest = Some((version, prefix));
+            }
+        }
+        if let Some((version, label)) = newest {
+            self.report(version, &label, span);
+        }
+    }
+
+    /// Returns the full path if `path` certainly points into the standard
+    /// library. Only the innermost `depth` scopes are searched for its first name.
+    fn resolve(&self, path: &NamePath, depth: usize, fuel: usize) -> Option<Vec<String>> {
+        let (first, rest) = path.names.split_first()?;
+        let mut names = if path.absolute {
+            is_std_crate(first).then(|| vec![first.clone()])?
+        } else {
+            self.resolve_name(first, depth, fuel)?
+        };
+        names.extend_from_slice(rest);
+        Some(names)
+    }
+
+    fn resolve_name(&self, name: &str, depth: usize, fuel: usize) -> Option<Vec<String>> {
+        let fuel = fuel.checked_sub(1)?;
+        let mut passed_glob = false;
+        for (index, scope) in self.scopes[..depth].iter().enumerate().rev() {
+            if let Some(bindings) = scope.names.get(name) {
+                if passed_glob {
+                    // The glob may have brought in another item with this name.
+                    return None;
+                }
+                let mut targets = bindings.iter().map(|binding| match binding {
+                    Binding::Other => None,
+                    // `use std;` does not refer to itself.
+                    Binding::Import(path) if path.names[0] == name => {
+                        self.resolve(path, index, fuel)
+                    }
+                    Binding::Import(path) => self.resolve(path, index + 1, fuel),
+                });
+                let target = targets.next()??;
+                return targets
+                    .all(|other| other.as_ref() == Some(&target))
+                    .then_some(target);
+            }
+            passed_glob |= scope.has_glob;
+        }
+        // Crates often have their own `alloc` module, but hardly ever their own
+        // `std` or `core` behind a glob.
+        let hidden = passed_glob && name == "alloc";
+        (is_std_crate(name) && !hidden).then(|| vec![name.to_string()])
+    }
+
+    fn with_scope(&mut self, scope: Scope, visit: impl FnOnce(&mut Self)) {
+        self.scopes.push(scope);
+        visit(self);
+        self.scopes.pop();
     }
 
     /// Checks trait items whose syntax an attribute macro could rewrite.
@@ -83,7 +168,70 @@ impl Scanner<'_> {
     }
 }
 
+/// Visits a node with the generic parameters of the node in scope.
+macro_rules! visit_with_generics {
+    ($($method:ident: $ty:ty => $($generics:ident).+;)*) => {
+        $(fn $method(&mut self, node: &'ast $ty) {
+            self.with_scope(Scope::generics(&node.$($generics).+), |this| {
+                visit::$method(this, node);
+            });
+        })*
+    };
+}
+
 impl<'ast> Visit<'ast> for Scanner<'_> {
+    visit_with_generics! {
+        visit_item_fn: ItemFn => sig.generics;
+        visit_impl_item_fn: ImplItemFn => sig.generics;
+        visit_trait_item_fn: TraitItemFn => sig.generics;
+        visit_item_impl: ItemImpl => generics;
+        visit_item_struct: ItemStruct => generics;
+        visit_item_enum: ItemEnum => generics;
+        visit_item_union: ItemUnion => generics;
+        visit_item_type: ItemType => generics;
+        visit_item_trait_alias: ItemTraitAlias => generics;
+    }
+
+    fn visit_attribute(&mut self, _: &'ast Attribute) {}
+
+    fn visit_item_mod(&mut self, node: &'ast ItemMod) {
+        if let Some((_, items)) = &node.content {
+            // A module does not see the names of its parent.
+            let outer = mem::replace(&mut self.scopes, vec![Scope::new(items.iter())]);
+            visit::visit_item_mod(self, node);
+            self.scopes = outer;
+        }
+    }
+
+    fn visit_block(&mut self, node: &'ast Block) {
+        let items = node.stmts.iter().filter_map(|stmt| match stmt {
+            Stmt::Item(item) => Some(item),
+            _ => None,
+        });
+        self.with_scope(Scope::new(items), |this| visit::visit_block(this, node));
+    }
+
+    fn visit_item_use(&mut self, node: &'ast ItemUse) {
+        for import in imports(node) {
+            self.api(&import.path, import.span);
+        }
+    }
+
+    fn visit_path(&mut self, node: &'ast Path) {
+        if let Some(first) = node.segments.first() {
+            self.api(&NamePath::new(node), first.ident.span());
+        }
+        visit::visit_path(self, node);
+    }
+
+    fn visit_expr_path(&mut self, node: &'ast ExprPath) {
+        if node.path.get_ident().is_none() {
+            visit::visit_expr_path(self, node);
+        }
+        // A single name may be a local variable. If it is an import instead, the
+        // `use` item has been reported.
+    }
+
     fn visit_local(&mut self, node: &'ast Local) {
         if node.init.as_ref().is_some_and(|i| i.diverge.is_some()) {
             self.feature("let_else", "let-else", node.let_token.span);
@@ -97,7 +245,9 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
                 self.trait_item(item);
             }
         }
-        visit::visit_item_trait(self, node);
+        self.with_scope(Scope::generics(&node.generics), |this| {
+            visit::visit_item_trait(this, node);
+        });
     }
 
     fn visit_expr_const(&mut self, node: &'ast ExprConst) {
@@ -131,6 +281,170 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             self.visit_expr(operand);
         }
     }
+}
+
+/// Limits import chains, which can be cyclic in code that does not compile.
+const MAX_IMPORT_CHAIN: usize = 16;
+
+fn is_std_crate(name: &str) -> bool {
+    matches!(name, "std" | "core" | "alloc")
+}
+
+struct NamePath {
+    /// Whether the path starts with `::`.
+    absolute: bool,
+    names: Vec<String>,
+}
+
+impl NamePath {
+    fn new(path: &Path) -> Self {
+        NamePath {
+            absolute: path.leading_colon.is_some(),
+            names: path.segments.iter().map(|s| name(&s.ident)).collect(),
+        }
+    }
+}
+
+fn name(ident: &Ident) -> String {
+    ident.unraw().to_string()
+}
+
+enum Binding {
+    Import(NamePath),
+    /// Something that is not part of the standard library.
+    Other,
+}
+
+/// The type namespace of a module, a block or a list of generic parameters.
+/// Functions and variables cannot start a path, so they are left out.
+#[derive(Default)]
+struct Scope {
+    names: HashMap<String, Vec<Binding>>,
+    has_glob: bool,
+}
+
+impl Scope {
+    fn new<'a>(items: impl Iterator<Item = &'a Item>) -> Self {
+        let mut scope = Scope::default();
+        for item in items {
+            match item {
+                Item::Use(item) => {
+                    for import in imports(item) {
+                        match import.kind {
+                            ImportKind::Name(name) => {
+                                scope.add(name, Binding::Import(import.path));
+                            }
+                            ImportKind::Glob => scope.has_glob = true,
+                            ImportKind::Unnamed => {}
+                        }
+                    }
+                }
+                Item::ExternCrate(item) => {
+                    let ident = item.rename.as_ref().map_or(&item.ident, |(_, i)| i);
+                    let path = NamePath {
+                        absolute: true,
+                        names: vec![name(&item.ident)],
+                    };
+                    scope.add(name(ident), Binding::Import(path));
+                }
+                Item::Enum(item) => scope.add(name(&item.ident), Binding::Other),
+                Item::Mod(item) => scope.add(name(&item.ident), Binding::Other),
+                Item::Struct(item) => scope.add(name(&item.ident), Binding::Other),
+                Item::Trait(item) => scope.add(name(&item.ident), Binding::Other),
+                Item::TraitAlias(item) => scope.add(name(&item.ident), Binding::Other),
+                Item::Type(item) => scope.add(name(&item.ident), Binding::Other),
+                Item::Union(item) => scope.add(name(&item.ident), Binding::Other),
+                _ => {}
+            }
+        }
+        scope
+    }
+
+    fn generics(generics: &Generics) -> Self {
+        let mut scope = Scope::default();
+        for param in &generics.params {
+            if let GenericParam::Type(param) = param {
+                scope.add(name(&param.ident), Binding::Other);
+            }
+        }
+        scope
+    }
+
+    fn add(&mut self, name: String, binding: Binding) {
+        self.names.entry(name).or_default().push(binding);
+    }
+}
+
+struct Import {
+    /// The imported path, or the path before `*`.
+    path: NamePath,
+    kind: ImportKind,
+    span: Span,
+}
+
+enum ImportKind {
+    Name(String),
+    Glob,
+    /// `as _`
+    Unnamed,
+}
+
+/// Lists every name that a `use` item imports.
+fn imports(item: &ItemUse) -> Vec<Import> {
+    let mut imports = Vec::new();
+    let absolute = item.leading_colon.is_some();
+    collect_imports(&item.tree, absolute, &mut Vec::new(), &mut imports);
+    imports
+}
+
+fn collect_imports(
+    tree: &UseTree,
+    absolute: bool,
+    prefix: &mut Vec<String>,
+    imports: &mut Vec<Import>,
+) {
+    let (ident, rename) = match tree {
+        UseTree::Path(tree) => {
+            prefix.push(name(&tree.ident));
+            collect_imports(&tree.tree, absolute, prefix, imports);
+            prefix.pop();
+            return;
+        }
+        UseTree::Group(tree) => {
+            for tree in &tree.items {
+                collect_imports(tree, absolute, prefix, imports);
+            }
+            return;
+        }
+        UseTree::Glob(tree) => {
+            imports.push(Import {
+                path: NamePath {
+                    absolute,
+                    names: prefix.clone(),
+                },
+                kind: ImportKind::Glob,
+                span: tree.star_token.span(),
+            });
+            return;
+        }
+        UseTree::Name(tree) => (&tree.ident, None),
+        UseTree::Rename(tree) => (&tree.ident, Some(&tree.rename)),
+    };
+    let mut names = prefix.clone();
+    // `use a::{self}` imports `a`.
+    if ident != "self" || names.is_empty() {
+        names.push(name(ident));
+    }
+    let imported = rename.map_or_else(|| names[names.len() - 1].clone(), name);
+    imports.push(Import {
+        path: NamePath { absolute, names },
+        kind: if imported == "_" {
+            ImportKind::Unnamed
+        } else {
+            ImportKind::Name(imported)
+        },
+        span: ident.span(),
+    });
 }
 
 fn and_operands<'a>(expr: &'a Expr, operands: &mut Vec<&'a Expr>) {
