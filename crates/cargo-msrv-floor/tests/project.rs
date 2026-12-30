@@ -161,14 +161,17 @@ fn lists_binaries_that_default_features_enable() {
     };
     let manifest = [
         package("a", "edition = \"2021\"\n"),
-        "[features]\ndefault = [\"f\", \"weak?/x\", \"strong/x\"]\nf = [\"g\"]\ng = []\noff = []\n"
+        "[features]\ndefault = [\"f\", \"weak?/x\", \"strong/x\", \"plain/x\"]\nf = [\"g\"]\ng = []\noff = []\nplain = []\n"
             .into(),
         "[dependencies]\nweak = { path = \"../dep\", package = \"dep\", optional = true }\n".into(),
         "strong = { path = \"../dep\", package = \"dep\", optional = true }\n".into(),
+        "plain = { path = \"../dep\", package = \"dep\" }\n".into(),
         bin("on", "[\"f\", \"g\"]"),
         bin("on_dependency", "[\"strong\"]"),
         bin("off", "[\"f\", \"off\"]"),
         bin("off_dependency", "[\"weak\"]"),
+        // The feature of this name is not related to the dependency.
+        bin("off_feature", "[\"plain\"]"),
     ]
     .concat();
     let fixture = Fixture::new(&[

@@ -220,9 +220,17 @@ fn default_features(package: &Package) -> BTreeSet<&str> {
                 .map(String::as_str),
         );
         // `a/b` also enables the optional dependency `a`, but `a?/b` does not.
-        open.extend(feature.split_once('/').map(|(dependency, _)| dependency));
+        let dependency = feature.split_once('/').map(|(name, _)| name);
+        open.extend(dependency.filter(|name| is_optional(package, name)));
     }
     enabled
+}
+
+/// Returns whether `name` stands for an optional dependency in the manifest.
+fn is_optional(package: &Package, name: &str) -> bool {
+    package.dependencies.iter().any(|dependency| {
+        dependency.optional && dependency.rename.as_ref().unwrap_or(&dependency.name) == name
+    })
 }
 
 /// Returns whether a plain `cargo build` compiles this target.
