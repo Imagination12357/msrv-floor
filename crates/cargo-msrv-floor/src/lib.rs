@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+pub mod rules;
 pub mod walk;
 
 pub use semver::Version;
