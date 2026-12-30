@@ -86,6 +86,7 @@ fn ignores_near_misses() {
         "trait T { type A; }",
         "async fn f() {} trait T { fn f(); } impl S { async fn f() {} }",
         "trait T { fn f(x: impl Copy) -> Box<dyn Copy>; } fn f() -> impl Copy {}",
+        "trait T { fn f() -> [u8; { fn g(_: impl Copy) {} 1 }]; }",
         "const X: u8 = { 1 }; const fn f() {} fn g() { const Y: u8 = 1; }",
         "fn f() { async { || 1 }; }",
         "fn f() { if a && b {} if let Some(x) = y {} if let A = (a && b) {} }",

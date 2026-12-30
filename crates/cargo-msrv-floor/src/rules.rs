@@ -491,6 +491,9 @@ fn returns_impl_trait(output: &ReturnType) -> bool {
         fn visit_type_impl_trait(&mut self, _: &TypeImplTrait) {
             self.0 = true;
         }
+
+        // The length of an array can contain other functions.
+        fn visit_expr(&mut self, _: &Expr) {}
     }
     let mut finder = Finder(false);
     finder.visit_return_type(output);
