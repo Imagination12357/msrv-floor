@@ -1,0 +1,120 @@
+run: 1
+status: complete
+baseline:
+  git_head: 886541d9e3cc007f79b51839d1ff20b7aac36643
+  working_tree: clean
+  note: |-
+    Review and tests started at c5bf08d. HEAD moved to 886541d during the audit.
+    The only change is the cron line and a comment in .github/workflows/table.yml;
+    it was reviewed and affects no finding.
+scope:
+  include: [crates, .github/workflows, Cargo.toml, README.md, AGENTS.md, docs/superpowers]
+  exclude: [target, .audit, LICENSE files]
+coverage:
+  - unit: "walk.rs: module tree and cfg removal"
+    status: reviewed
+  - unit: "rules.rs: syntax rules and std path resolution"
+    status: reviewed
+  - unit: "lib.rs, project.rs: metadata, editions, locked dependencies"
+    status: reviewed
+  - unit: "relax.rs: workspace copy and version search"
+    status: reviewed
+  - unit: "main.rs: report and CLI"
+    status: reviewed
+  - unit: "table-gen and msrv-floor-table"
+    status: reviewed
+    note: "The 40787 API entries were checked by consistency queries (prefix newer than item, std newer than core/alloc) and spot checks, not one by one. The table was not regenerated."
+  - unit: "tests and fixtures"
+    status: reviewed
+    note: "The ignored test samples_need_exactly_the_version_in_the_table was not run: older toolchains were not installed in the audit container and installing them needs permission. No comparison with cargo-msrv on real crates was run. Tests ran on Linux only, not on the user's Windows PC."
+  - unit: ".github/workflows"
+    status: reviewed
+    note: "Static review only. No workflow was run; the existence of the pinned action versions was not checked."
+findings:
+  - id: SA-001-001
+    title: "Items behind rustversion attributes raise the floor"
+    location: "crates/cargo-msrv-floor/src/walk.rs:346-350"
+    confidence: confirmed
+    severity: important
+    condition: "Source uses #[rustversion::since(1.80)] or a similar attribute macro that removes the item on older compilers."
+    impact: "The tool reports the version of code that older compilers never see, which is a floor above the real one."
+    evidence: "is_gated accepts only cfg and cfg_attr, so the item stays in the AST. Reproduced: a since(1.80) import of LazyLock and a since(1.88) let chain gave 'floor: >= 1.88' and no skipped item. The rustversion source (src/expand.rs, try_cfg) returns an empty TokenStream when the condition is false."
+  - id: SA-001-002
+    title: "Dependencies of default-members replace those of the root package"
+    location: "crates/cargo-msrv-floor/src/project.rs:266-273"
+    confidence: confirmed
+    severity: important
+    condition: "A workspace root that is also a package sets default-members, and the root manifest is analysed without --relax-deps."
+    impact: "Dependencies of other members count and those of the root package are lost, so the floor can be too high or too low."
+    evidence: "load selects only the root package, but cargo tree runs without -p, so Cargo uses default-members. Reproduced: root depends on olddep (1.60), default member b on newdep (1.90). The default run reported newdep and 1.90, and never olddep. With --relax-deps, which removes default-members from the copy, it reported olddep and 1.60. Existing tests cover default-members only in a virtual workspace."
+  - id: SA-001-003
+    title: "A cfg-gated import named core, alloc or std is forgotten"
+    location: "crates/cargo-msrv-floor/src/walk.rs:70-72,97-111"
+    confidence: confirmed
+    severity: important
+    condition: "A gated use, such as #[cfg(not(has_core_error))] use crate::poly as core;, shadows a standard crate name and ungated code uses the name."
+    impact: "A path into the polyfill counts as a standard library API."
+    evidence: "Gated renames are recorded only for extern crate items at the top of a file. The gated use is removed before Scope::new sees it, so resolve_name falls back to the real crate. Reproduced: impl core::error::Error for S gave 1.81. cargo check on 1.100.1 passes, and a constant that exists only in the polyfill trait proves which one is used."
+  - id: SA-001-004
+    title: "Edition 2015 use paths ignore modules of the crate root"
+    location: "crates/cargo-msrv-floor/src/rules.rs:107-135"
+    confidence: confirmed
+    severity: important
+    condition: "An edition 2015 crate has a root module named core or alloc, and another module imports from it with use core::... or use alloc::...."
+    impact: "The local item counts as a standard library API."
+    evidence: "In edition 2015 use paths start at the crate root. The scanner gets no edition and no root scope, so other files resolve the name to the standard crate. Reproduced with mod core and mod alloc in lib.rs and imports in a.rs: the tool reported 1.81 and 1.51. cargo check passes and uses the local trait constant."
+    related_to: [SA-001-003]
+  - id: SA-001-005
+    title: "A dependency renamed to core counts as the standard library"
+    location: "crates/cargo-msrv-floor/src/rules.rs:137-144"
+    confidence: confirmed
+    severity: important
+    condition: "Cargo.toml names a dependency core, alloc or std, for example core = { package = \"poly\", ... }."
+    impact: "Paths into that dependency raise the floor."
+    evidence: "is_std_crate knows extern crate renames only; dependency names from the metadata are never passed to the scanner. Reproduced: a dependency with its own error::Error trait gave 'core::error 1.81'. cargo check passes and uses a constant that only the dependency has."
+    related_to: [SA-001-003]
+  - id: SA-001-006
+    title: "std prelude traits have version 1.38 in the table"
+    location: "crates/msrv-floor-table/table.toml:162584-162585 (Clone; the others follow in the same block)"
+    confidence: confirmed
+    severity: minor
+    condition: "Code names std::prelude::v1::Clone, Copy, Default, Eq, Ord, PartialEq or PartialOrd in full."
+    impact: "The floor becomes 1.38 although these paths exist since 1.0. Editions 2021 and 2024 hide the error."
+    evidence: "The table has 1.38.0 for all seven, and the tool reported 1.38 for such imports. In Rust 1.31.0, src/libstd/prelude/v1.rs already re-exports them with since = 1.0.0. The current source has only the later re-export, so rustdoc JSON cannot show the older history."
+  - id: SA-001-007
+    title: "core::array::TryFromSliceError is one release too high"
+    location: "crates/msrv-floor-table/table.toml:77432-77433"
+    confidence: probable
+    severity: minor
+    condition: "Code uses core::array::TryFromSliceError and supports Rust 1.34."
+    impact: "The tool reports 1.35 instead of 1.34."
+    evidence: "Scanner::api takes the newest version of all path prefixes, and the module has 1.35.0 while the type has 1.34.0. In the 1.34.0 source, core::array is public but unstable, the type is stable since 1.34.0, and visit_path in librustc/middle/stability.rs checks only the final definition. It was not compiled on 1.34."
+    next: "Compile use core::array::TryFromSliceError; with Rust 1.34.0."
+    related_to: [SA-001-006]
+  - id: SA-001-008
+    title: "A failed tag step makes the table release impossible to rerun"
+    location: ".github/workflows/release.yml:76-89"
+    confidence: confirmed
+    severity: minor
+    condition: "cargo publish succeeds, then the gh api call that creates the tag fails."
+    impact: "A rerun publishes the same version again and fails, so the tag has to be created by hand."
+    evidence: "Static trace: the check step looks only for the Git tag, not at crates.io. Without the tag it sets the output again, cargo publish runs, and crates.io rejects an existing version. The tool job has the same order with gh release create. Not run."
+  - id: SA-001-009
+    title: "A macro on an enclosing module does not suppress trait rules"
+    location: "crates/cargo-msrv-floor/src/rules.rs:252-257"
+    confidence: possible
+    severity: important
+    condition: "An external attribute macro on a module rewrites an async fn, impl Trait or generic associated type in a trait inside it."
+    impact: "The tool reports 1.75 or 1.65 for syntax that the compiler never sees."
+    evidence: "only_builtin looks at the trait and its items, not at enclosing modules. Reproduced: #[my::rewrite] mod m with a trait containing async fn gave 1.75. No widely used macro that does such a rewrite was identified."
+    next: "Look for a real module-level macro that rewrites these items."
+    related_to: [SA-001-001]
+  - id: SA-001-010
+    title: "cfg on expressions with method calls, await or operators leaks through"
+    location: "crates/cargo-msrv-floor/src/walk.rs:354-363"
+    confidence: disproven
+    severity: null
+    condition: "A cfg attribute stands before a compound expression in a statement, argument or array."
+    impact: "None."
+    evidence: "Sixteen forms, including method chains, await, ?, casts, compound assignment and ranges, were all removed and counted as skipped."
+retired_findings: {}
