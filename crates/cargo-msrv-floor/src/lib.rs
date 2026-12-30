@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub mod project;
 pub mod rules;
@@ -68,6 +68,36 @@ pub struct Finding {
     pub version: Version,
     pub label: String,
     pub location: Location,
+}
+
+/// Everything found in a project.
+#[derive(Debug)]
+pub struct Analysis {
+    /// The workspace root.
+    pub root: PathBuf,
+    pub findings: Vec<Finding>,
+    /// Number of code parts that were ignored because of `cfg` or `cfg_attr`.
+    pub skipped_cfg: usize,
+    pub warnings: Vec<String>,
+}
+
+/// Analyzes the project of `manifest_path`, or of the current directory.
+///
+/// Problems with single files or with dependencies become warnings.
+pub fn analyze(manifest_path: Option<&Path>, table: &Table) -> anyhow::Result<Analysis> {
+    let project = project::load(manifest_path)?;
+    let walk = walk::walk(&project.targets);
+    let mut analysis = Analysis {
+        root: project.root,
+        findings: project.findings,
+        skipped_cfg: walk.skipped_cfg,
+        warnings: project.warnings,
+    };
+    for file in &walk.files {
+        analysis.findings.extend(rules::scan(file, table));
+    }
+    analysis.warnings.extend(walk.warnings);
+    Ok(analysis)
 }
 
 #[cfg(test)]

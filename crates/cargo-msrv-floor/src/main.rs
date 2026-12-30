@@ -1,0 +1,282 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use cargo_msrv_floor::{Analysis, Finding, Table, Version, analyze};
+use clap::Parser;
+
+// Cargo runs `cargo msrv-floor` as `cargo-msrv-floor msrv-floor`.
+#[derive(Parser)]
+#[command(name = "cargo", bin_name = "cargo")]
+enum Cargo {
+    // `about` without a value is the package description.
+    #[command(version, about)]
+    MsrvFloor(Args),
+}
+
+#[derive(clap::Args)]
+struct Args {
+    /// Path to the Cargo.toml of the project [default: search from the current directory]
+    #[arg(long, value_name = "PATH")]
+    manifest_path: Option<PathBuf>,
+
+    /// Number of requirements to show
+    #[arg(long, value_name = "N", default_value_t = 10)]
+    top: usize,
+}
+
+fn main() -> anyhow::Result<()> {
+    let Cargo::MsrvFloor(args) = Cargo::parse();
+    let table = Table::parse(msrv_floor_table::TABLE)?;
+    let analysis = analyze(args.manifest_path.as_deref(), &table)?;
+    for warning in &analysis.warnings {
+        eprintln!("warning: {warning}");
+    }
+    print!("{}", render(&analysis, &table.rust, args.top));
+    Ok(())
+}
+
+/// Formats the floor and the `top` highest requirements, one line per label.
+fn render(analysis: &Analysis, table_rust: &Version, top: usize) -> String {
+    let rows = rows(analysis);
+    let mut sections = vec![match rows.first() {
+        Some(row) => format!(
+            "floor: >= {}   (table: Rust {table_rust})",
+            short(row.version)
+        ),
+        None => "floor: no requirement found".to_string(),
+    }];
+
+    let shown = &rows[..top.min(rows.len())];
+    if !shown.is_empty() {
+        let width = |text: fn(&Row) -> usize| shown.iter().map(text).max().unwrap_or(0);
+        let version_width = width(|row| short(row.version).len());
+        let label_width = width(|row| row.label.len());
+        let lines: Vec<String> = shown
+            .iter()
+            .map(|row| {
+                let extra = match row.count {
+                    1 => String::new(),
+                    count => format!(" (+{})", count - 1),
+                };
+                format!(
+                    "{:version_width$}  {:label_width$}  {}{extra}",
+                    short(row.version),
+                    row.label,
+                    location(&row.first),
+                )
+            })
+            .collect();
+        sections.push(lines.join("\n"));
+    }
+
+    let mut notes = Vec::new();
+    if rows.len() > shown.len() {
+        let hidden = rows.len() - shown.len();
+        notes.push(format!("... {hidden} more (use --top to show more)"));
+    }
+    match analysis.skipped_cfg {
+        0 => {}
+        1 => notes.push("skipped: 1 cfg-gated item".to_string()),
+        count => notes.push(format!("skipped: {count} cfg-gated items")),
+    }
+    if !notes.is_empty() {
+        sections.push(notes.join("\n"));
+    }
+    sections.join("\n\n") + "\n"
+}
+
+/// All findings with the same label.
+struct Row<'a> {
+    version: &'a Version,
+    label: &'a str,
+    /// The first file and line.
+    first: (String, Option<u32>),
+    count: usize,
+}
+
+/// Groups the findings, highest version first.
+fn rows(analysis: &Analysis) -> Vec<Row<'_>> {
+    let mut groups: HashMap<&str, Row> = HashMap::new();
+    for Finding {
+        version,
+        label,
+        location,
+    } in &analysis.findings
+    {
+        let first = (display_path(&location.file, &analysis.root), location.line);
+        groups
+            .entry(label)
+            .and_modify(|row| {
+                row.version = row.version.max(version);
+                row.count += 1;
+                if first < row.first {
+                    row.first.clone_from(&first);
+                }
+            })
+            .or_insert(Row {
+                version,
+                label,
+                first,
+                count: 1,
+            });
+    }
+    let mut rows: Vec<Row> = groups.into_values().collect();
+    rows.sort_by(|a, b| b.version.cmp(a.version).then(a.label.cmp(b.label)));
+    rows
+}
+
+/// Returns the path relative to `root` with `/` separators, or the full path if
+/// the file is somewhere else.
+fn display_path(file: &Path, root: &Path) -> String {
+    match file.strip_prefix(root) {
+        Ok(relative) => relative
+            .iter()
+            .map(|part| part.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+        Err(_) => file.display().to_string(),
+    }
+}
+
+fn location((file, line): &(String, Option<u32>)) -> String {
+    match line {
+        Some(line) => format!("{file}:{line}"),
+        None => file.clone(),
+    }
+}
+
+/// Formats 1.80.0 as `1.80`.
+fn short(version: &Version) -> String {
+    match version.patch {
+        0 => format!("{}.{}", version.major, version.minor),
+        _ => version.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cargo_msrv_floor::{Finding, Location};
+
+    use super::*;
+
+    fn analysis(skipped_cfg: usize, findings: &[(&str, &str, &str, Option<u32>)]) -> Analysis {
+        let root = PathBuf::from("project");
+        Analysis {
+            findings: findings
+                .iter()
+                .map(|(version, label, file, line)| Finding {
+                    version: Version::parse(version).unwrap(),
+                    label: label.to_string(),
+                    location: Location {
+                        file: root.join(file),
+                        line: *line,
+                    },
+                })
+                .collect(),
+            root,
+            skipped_cfg,
+            warnings: Vec::new(),
+        }
+    }
+
+    fn mixed() -> Analysis {
+        analysis(
+            4,
+            &[
+                ("1.65.0", "let-else", "src/b.rs", Some(9)),
+                ("1.80.0", "std::sync::LazyLock", "src/a.rs", Some(3)),
+                ("1.65.0", "let-else", "src/b.rs", Some(1)),
+                ("1.65.0", "let-else", "src/c.rs", Some(1)),
+            ],
+        )
+    }
+
+    fn table_rust() -> Version {
+        Version::new(1, 99, 0)
+    }
+
+    #[test]
+    fn renders_grouped_sorted_output() {
+        assert_eq!(
+            render(&mixed(), &table_rust(), 1),
+            "floor: >= 1.80   (table: Rust 1.99.0)\n\n\
+             1.80  std::sync::LazyLock  src/a.rs:3\n\n\
+             ... 1 more (use --top to show more)\n\
+             skipped: 4 cfg-gated items\n"
+        );
+    }
+
+    #[test]
+    fn renders_extra_location_count() {
+        assert_eq!(
+            render(&mixed(), &table_rust(), 2),
+            "floor: >= 1.80   (table: Rust 1.99.0)\n\n\
+             1.80  std::sync::LazyLock  src/a.rs:3\n\
+             1.65  let-else             src/b.rs:1 (+2)\n\n\
+             skipped: 4 cfg-gated items\n"
+        );
+    }
+
+    #[test]
+    fn renders_versions_labels_and_files_without_line() {
+        let analysis = analysis(
+            1,
+            &[
+                ("1.56.0", "edition 2021", "Cargo.toml", None),
+                ("1.100.0", "b", "src/a.rs", Some(1)),
+                ("1.71.1", "dependency x 1.0.0", "Cargo.lock", None),
+                ("1.100.0", "a", "src/a.rs", Some(10)),
+            ],
+        );
+        assert_eq!(
+            render(&analysis, &table_rust(), 10),
+            "floor: >= 1.100   (table: Rust 1.99.0)\n\n\
+             1.100   a                   src/a.rs:10\n\
+             1.100   b                   src/a.rs:1\n\
+             1.71.1  dependency x 1.0.0  Cargo.lock\n\
+             1.56    edition 2021        Cargo.toml\n\n\
+             skipped: 1 cfg-gated item\n"
+        );
+    }
+
+    #[test]
+    fn renders_only_the_floor_for_top_zero() {
+        assert_eq!(
+            render(&mixed(), &table_rust(), 0),
+            "floor: >= 1.80   (table: Rust 1.99.0)\n\n\
+             ... 2 more (use --top to show more)\n\
+             skipped: 4 cfg-gated items\n"
+        );
+    }
+
+    #[test]
+    fn renders_no_requirement() {
+        assert_eq!(
+            render(&analysis(0, &[]), &table_rust(), 10),
+            "floor: no requirement found\n"
+        );
+        assert_eq!(
+            render(&analysis(2, &[]), &table_rust(), 10),
+            "floor: no requirement found\n\nskipped: 2 cfg-gated items\n"
+        );
+    }
+
+    #[test]
+    fn keeps_full_path_outside_root() {
+        let mut analysis = analysis(0, &[("1.65.0", "let-else", "src/a.rs", Some(1))]);
+        let file = PathBuf::from("other").join("src").join("a.rs");
+        analysis.findings[0].location.file.clone_from(&file);
+        let output = render(&analysis, &table_rust(), 10);
+        assert!(
+            output.ends_with(&format!("  {}:1\n", file.display())),
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn cli_defaults_top_to_ten() {
+        let Cargo::MsrvFloor(args) = Cargo::parse_from(["cargo", "msrv-floor"]);
+        assert_eq!(args.top, 10);
+        assert_eq!(args.manifest_path, None);
+    }
+}

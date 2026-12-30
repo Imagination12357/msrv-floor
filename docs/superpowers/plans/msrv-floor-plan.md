@@ -40,6 +40,7 @@
 - workspace 멤버의 `rust-version`은 사용자의 주장이지 근거가 아니므로 보고하지 않는다. 다른 멤버의 의존성일 때도 같다.
 - 실제로 쓰이는 의존성은 `cargo tree`로 고른다. `cargo metadata`의 그래프에는 dev-dependency나 다른 멤버만 켠 feature의 의존성도 들어 있어 하한을 높일 수 있다.
 - `required-features`가 있는 target은 분석하지 않는다.
+- 의존성 근거의 위치는 `Cargo.lock`으로 표시한다. 값이 현재 잠긴 버전에 달려 있기 때문이다.
 - `#[test]`, `#[bench]` 함수(`#[tokio::test]`처럼 경로가 `test`나 `bench`로 끝나는 속성 포함)는 제거하되 `skipped_cfg`에 넣지 않는다.
 - trait이나 그 항목에 내장 속성이 아닌 속성이 있으면 `async_fn_in_trait`, `return_position_impl_trait_in_trait`, `generic_associated_types`를 판정하지 않는다.
 

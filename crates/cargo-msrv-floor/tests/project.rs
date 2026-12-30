@@ -172,12 +172,9 @@ fn reports_path_dependency_rust_version() {
             ("dependency build 0.1.0", "1.72.0"),
         ],
     );
-    let dep = project
-        .findings
-        .iter()
-        .find(|f| f.label.contains("dep "))
-        .unwrap();
-    assert!(dep.location.file.ends_with("dep/Cargo.toml"));
+    for finding in &project.findings {
+        assert_eq!(finding.location.file, project.root.join("Cargo.lock"));
+    }
     assert!(project.warnings.is_empty(), "{:?}", project.warnings);
 }
 

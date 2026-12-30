@@ -59,13 +59,14 @@ pub fn load(manifest_path: Option<&Path>) -> anyhow::Result<Project> {
         warnings: Vec::new(),
     };
 
-    if !project.root.join("Cargo.lock").is_file() {
+    let lock = project.root.join("Cargo.lock");
+    if !lock.is_file() {
         project
             .warnings
             .push("skipped dependencies: Cargo.lock not found".to_string());
         return Ok(project);
     }
-    match dependency_floors(&manifest, own.is_none()) {
+    match dependency_floors(&manifest, own.is_none(), &lock) {
         Ok(findings) => project.findings.extend(findings),
         Err(error) => project
             .warnings
@@ -103,22 +104,22 @@ fn edition_floor(package: &Package) -> Option<Finding> {
     Some(Finding {
         version: Version::new(1, minor, 0),
         label: format!("edition {}", package.edition),
-        location: manifest_of(package),
+        location: Location {
+            file: package.manifest_path.clone().into(),
+            line: None,
+        },
     })
-}
-
-fn manifest_of(package: &Package) -> Location {
-    Location {
-        file: package.manifest_path.clone().into(),
-        line: None,
-    }
 }
 
 /// Returns the `rust-version` of every dependency that a normal build uses.
 ///
 /// Workspace members are left out: their `rust-version` is what the user
-/// claims, not evidence.
-fn dependency_floors(manifest: &Path, whole_workspace: bool) -> anyhow::Result<Vec<Finding>> {
+/// claims, not evidence. The location is `lock`, which selects the versions.
+fn dependency_floors(
+    manifest: &Path,
+    whole_workspace: bool,
+    lock: &Path,
+) -> anyhow::Result<Vec<Finding>> {
     let host = host()?;
     let metadata = MetadataCommand::new()
         .manifest_path(manifest)
@@ -144,7 +145,10 @@ fn dependency_floors(manifest: &Path, whole_workspace: bool) -> anyhow::Result<V
             findings.push(Finding {
                 version: rust_version.clone(),
                 label: format!("dependency {name} {version}"),
-                location: manifest_of(package),
+                location: Location {
+                    file: lock.to_path_buf(),
+                    line: None,
+                },
             });
         }
     }

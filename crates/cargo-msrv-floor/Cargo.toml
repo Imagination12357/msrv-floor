@@ -9,6 +9,8 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 anyhow = "1"
 cargo_metadata = "0.20"
+clap = { version = "4", features = ["derive"] }
+msrv-floor-table = { version = "0.1", path = "../msrv-floor-table" }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
