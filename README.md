@@ -4,17 +4,21 @@ Find a lower bound on your Rust project's MSRV without compiling it.
 
 ## Install
 
-It is not on crates.io yet. Install it from this repository:
-
 ```sh
-cargo install --git https://github.com/Imagination12357/msrv-floor cargo-msrv-floor
+cargo install cargo-msrv-floor
 ```
 
-The table of Rust versions is built into the program. To get a newer table, run the same command with `--force`.
+The table of Rust versions is built into the program. To get the newest table, install the tool again:
+
+```sh
+cargo install --force cargo-msrv-floor
+```
+
+Do not add `--locked`, or you get the table from when this version of the tool was released.
 
 ## Usage
 
-Run it in a Cargo project. This is the output for this repository:
+Run it in a Cargo project. In this repository, it prints:
 
 ```console
 $ cargo msrv-floor --top 3
@@ -28,15 +32,17 @@ floor: >= 1.85   (table: Rust 1.101.0)
 skipped: 3 cfg-gated items
 ```
 
-`(+2)` means two more places with the same requirement. `(from cargo_metadata)` means that the direct dependency `cargo_metadata` needs this one. Options:
+`(+2)` means that two more places have the same requirement. `(from cargo_metadata)` means that the direct dependency `cargo_metadata` needs this one.
 
-- `--manifest-path <PATH>`: the `Cargo.toml` of the project. By default it is searched for from the current directory.
+Options:
+
+- `--manifest-path <PATH>`: the `Cargo.toml` of the project. By default, the tool looks in the current directory and its parents.
 - `--relax-deps`: look for older dependency versions than those in `Cargo.lock`. See below.
 - `--top <N>`: the number of requirements to show. The default is 10.
 
 ## What the floor means
 
-The project needs at least this Rust version. It may need a newer one. For the exact version, use [cargo-msrv](https://github.com/foresterre/cargo-msrv), which compiles the project.
+The project needs at least this Rust version, and possibly a newer one. For the exact version, use [cargo-msrv](https://github.com/foresterre/cargo-msrv), which compiles the project.
 
 The floor is the highest version required by:
 
@@ -45,7 +51,7 @@ The floor is the highest version required by:
 - the edition
 - the `rust-version` of dependencies
 
-Only normal and build dependencies with default features on the current platform count.
+Dependencies count only if a build with default features on your platform uses them. Dev-dependencies do not count.
 
 ### Dependencies
 
@@ -75,7 +81,7 @@ this is an estimate: other dependency versions may need less
 ... 8 more (use --top to show more)
 ```
 
-This does not change your project, but it takes longer and may use the network. The result is an estimate. Cargo chooses the versions and may miss a combination that supports an even older Rust. If the search fails, the tool uses `Cargo.lock` and prints a warning.
+This does not change your project, but it takes longer and may use the network. The result is an estimate, because Cargo chooses the versions and may miss a combination that supports an even older Rust. If the search fails, the tool uses `Cargo.lock` and prints a warning.
 
 ### Limits
 
