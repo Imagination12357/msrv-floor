@@ -73,7 +73,7 @@ fn extracts_accepted_features() {
 }
 
 #[test]
-fn extracts_stable_items_and_methods() {
+fn extracts_stable_items_and_variants() {
     assert_eq!(
         apis(&table(), "fake_core::"),
         [
@@ -88,12 +88,8 @@ fn extracts_stable_items_and_methods() {
             "globbed::from_private 1.31.0",
             "moved 1.0.0",
             "moved::Moved 1.77.0",
-            "moved::Moved::old 1.7.0",
             "sync 1.0.0",
             "sync::Lock 1.5.0",
-            "sync::Lock::MAX 1.5.0",
-            "sync::Lock::get 1.9.0",
-            "sync::Lock::new 1.5.0",
         ]
     );
 }
@@ -101,27 +97,11 @@ fn extracts_stable_items_and_methods() {
 #[test]
 fn follows_cross_crate_reexports_and_globs() {
     let table = table();
-    assert_eq!(
-        apis(&table, "fake_std::sync"),
-        [
-            " 1.4.0",
-            "::Lock 1.5.0",
-            "::Lock::MAX 1.5.0",
-            "::Lock::get 1.9.0",
-            "::Lock::new 1.5.0",
-        ]
-    );
+    assert_eq!(apis(&table, "fake_std::sync"), [" 1.4.0", "::Lock 1.5.0",]);
     // `fake_std` -> `fake_alloc` -> `fake_core`
     assert_eq!(
         apis(&table, "fake_std::vec"),
-        [
-            " 1.0.0",
-            "::InnerLock 1.0.0",
-            "::InnerLock::MAX 1.5.0",
-            "::InnerLock::get 1.9.0",
-            "::InnerLock::new 1.5.0",
-            "::Vec 1.0.0",
-        ]
+        [" 1.0.0", "::InnerLock 1.0.0", "::Vec 1.0.0",]
     );
     assert_eq!(
         apis(&table, "fake_std::globs"),
@@ -139,7 +119,7 @@ fn follows_cross_crate_reexports_and_globs() {
 #[test]
 fn keeps_older_version_of_moved_item() {
     let table = table();
-    assert_eq!(apis(&table, "fake_std::Moved"), [" 1.7.0", "::old 1.7.0"]);
+    assert_eq!(apis(&table, "fake_std::Moved"), [" 1.7.0"]);
 }
 
 #[test]
@@ -155,6 +135,22 @@ fn skips_unstable_items() {
         "private::",
     ] {
         assert!(!text.contains(name), "{name}");
+    }
+}
+
+/// Code for an older Rust can call an extension trait's function with the same
+/// name as a newer associated function.
+#[test]
+fn skips_associated_functions_and_constants() {
+    let table = table();
+    for path in [
+        "fake_core::sync::Lock",
+        "fake_std::sync::Lock",
+        "fake_std::vec::InnerLock",
+        "fake_std::Moved",
+    ] {
+        assert!(table.apis.contains_key(path), "{path}");
+        assert_eq!(apis(&table, &format!("{path}::")), [""; 0], "{path}");
     }
 }
 

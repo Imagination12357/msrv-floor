@@ -159,7 +159,7 @@ impl Library {
                     apis: &mut apis,
                     open: Vec::new(),
                 };
-                walker.children(Node { docs, item }, name);
+                walker.children(Node { docs, item }, name, item);
             }
         }
         apis
@@ -184,8 +184,8 @@ impl Library {
 struct Walker<'a> {
     library: &'a Library,
     apis: &'a mut BTreeMap<String, Version>,
-    /// The items whose children are being visited. Modules can contain themselves
-    /// through re-exports.
+    /// The modules, enums and glob imports being visited. Modules can contain
+    /// themselves through re-exports.
     open: Vec<*const Item>,
 }
 
@@ -198,39 +198,21 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// Adds everything that can be named through `node`, which is at `path`.
-    fn children(&mut self, node: Node<'a>, path: &str) {
-        let key: *const Item = node.item;
-        if self.open.contains(&key) {
-            return;
-        }
-        self.open.push(key);
-        self.names(node, path);
-        let impls = match &node.item.inner {
-            ItemEnum::Struct(item) => &item.impls[..],
-            ItemEnum::Enum(item) => &item.impls,
-            ItemEnum::Union(item) => &item.impls,
-            _ => &[],
+    /// Adds what a glob import of `node` would bring into `path`. Associated
+    /// functions and constants are left out: on an older Rust, the same path can
+    /// name an item of an extension trait. `opener` is what led here, either the
+    /// node itself or a glob import, and is followed only once at a time.
+    fn children(&mut self, node: Node<'a>, path: &str, opener: &Item) {
+        let ids = match &node.item.inner {
+            ItemEnum::Module(module) => &module.items,
+            ItemEnum::Enum(item) => &item.variants,
+            _ => return,
         };
-        for id in impls {
-            let item = node.docs.json.index.get(id).map(|item| &item.inner);
-            let Some(ItemEnum::Impl(block)) = item else {
-                continue;
-            };
-            // Trait items are not inherent, and are named through the trait.
-            if block.trait_.is_none() {
-                self.items(node.docs, &block.items, path);
-            }
-        }
-        self.open.pop();
-    }
-
-    /// Adds what a glob import of `node` would bring into `path`.
-    fn names(&mut self, node: Node<'a>, path: &str) {
-        match &node.item.inner {
-            ItemEnum::Module(module) => self.items(node.docs, &module.items, path),
-            ItemEnum::Enum(item) => self.items(node.docs, &item.variants, path),
-            _ => {}
+        let key: *const Item = opener;
+        if !self.open.contains(&key) {
+            self.open.push(key);
+            self.items(node.docs, ids, path);
+            self.open.pop();
         }
     }
 
@@ -256,18 +238,13 @@ impl<'a> Walker<'a> {
                 return;
             };
             if import.is_glob {
-                let key: *const Item = node.item;
-                if !self.open.contains(&key) {
-                    self.open.push(key);
-                    self.names(target, parent);
-                    self.open.pop();
-                }
+                self.children(target, parent, node.item);
             } else if stable_since(target.item).is_some() {
                 // The re-export has its own version. An item that moved to
                 // another crate is often older here than at its new place.
                 let path = format!("{parent}::{}", import.name);
                 self.add(&path, version);
-                self.children(target, &path);
+                self.children(target, &path, target.item);
             }
             return;
         }
@@ -279,7 +256,7 @@ impl<'a> Walker<'a> {
         }
         let path = format!("{parent}::{name}");
         self.add(&path, version);
-        self.children(node, &path);
+        self.children(node, &path, node.item);
     }
 }
 

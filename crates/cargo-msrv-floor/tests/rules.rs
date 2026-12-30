@@ -154,6 +154,22 @@ fn matches_full_path() {
     );
 }
 
+/// The real table has no associated functions, because an extension trait may
+/// provide one with the same name on an older Rust.
+#[test]
+fn reports_only_type_of_associated_function() {
+    let table = r#"
+        rust = "1.99.0"
+        api = [{ path = "std::ptr::NonNull", version = "1.25.0" }]
+    "#;
+    let source = "use std::ptr::NonNull;\nfn f() { NonNull::slice_from_raw_parts(p, 1); }";
+    let expected = |line| ("std::ptr::NonNull", Version::new(1, 25, 0), line);
+    assert_eq!(
+        summary(&scan_with(table, source)),
+        [expected(1), expected(2)]
+    );
+}
+
 #[test]
 fn matches_through_use_alias() {
     assert_apis(

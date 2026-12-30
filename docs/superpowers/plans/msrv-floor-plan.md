@@ -285,16 +285,15 @@ fn cli_exits_nonzero_for_missing_manifest()
 
 - 각 crate root에서 모듈을 따라 공개 경로를 만든다. 다른 crate를 가리키는 `use`는 `paths` 맵으로 대상 JSON을 찾아 잇는다. glob은 펼친다.
 - 항목을 이름으로 재수출하면 그 `use`의 `since`를 쓴다. 재수출된 모듈·타입의 하위 항목은 자기 `since`를 쓴다. 상위 경로와의 최댓값을 만들지 않는다.
-- inherent method는 `Type::method`로 넣는다.
+- inherent 연관 함수와 연관 상수는 넣지 않는다. 옛 버전에서는 같은 경로가 확장 trait의 항목일 수 있다. 실제로 `zerocopy` 0.8.64는 `NonNull::slice_from_raw_parts`를 자체 trait으로 제공해서, 선언한 1.56보다 높은 1.70이 나왔다. enum variant는 넣는다.
 - `stable`이 아니거나 해석하지 못한 항목은 뺀다. 같은 경로에 버전이 여럿이면 가장 **낮은** 값을 쓴다.
-
-열린 질문: `Type::function` 판정은 옛 버전에서 같은 이름의 확장 trait 함수를 부르는 코드를 오탐할 수 있다. 전체 표로 실제 크레이트를 다시 검사한 뒤 유지할지 정한다.
 
 - [ ] **Step 1: Write failing tests** (`staged_api`를 쓰는 작은 가짜 crate에서 뽑은 JSON fixture와 `accepted.rs`)
 
 ```rust
 fn extracts_accepted_features()      // (accepted, let_else, "1.65.0", ..)
-fn extracts_stable_items_and_methods()
+fn extracts_stable_items_and_variants()
+fn skips_associated_functions_and_constants()
 fn follows_cross_crate_reexports_and_globs()
 fn keeps_older_version_of_moved_item()  // use since 1.7.0, item since 1.77.0 -> 1.7.0
 fn skips_unstable_items()
