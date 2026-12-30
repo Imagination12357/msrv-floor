@@ -83,7 +83,7 @@ These are not checked:
 
 - method calls and associated functions, such as `Duration::from_mins`
 - code inside macro calls
-- code behind `cfg`, which is counted as skipped
+- code behind `cfg` or attributes of the `rustversion` crate, which is counted as skipped
 - tests, examples and benchmarks
 
 ## License

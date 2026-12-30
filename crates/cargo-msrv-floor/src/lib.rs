@@ -77,7 +77,8 @@ pub struct Analysis {
     /// The workspace root.
     pub root: PathBuf,
     pub findings: Vec<Finding>,
-    /// Number of code parts that were ignored because of `cfg` or `cfg_attr`.
+    /// Number of code parts that were ignored because of `cfg`, `cfg_attr` or an
+    /// attribute of the `rustversion` crate.
     pub skipped_cfg: usize,
     pub warnings: Vec<String>,
 }

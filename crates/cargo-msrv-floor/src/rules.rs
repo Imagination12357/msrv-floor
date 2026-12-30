@@ -296,10 +296,10 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
 /// Limits import chains, which can be cyclic in code that does not compile.
 const MAX_IMPORT_CHAIN: usize = 16;
 
-struct NamePath {
+pub(crate) struct NamePath {
     /// Whether the path starts with `::`.
     absolute: bool,
-    names: Vec<String>,
+    pub(crate) names: Vec<String>,
 }
 
 impl NamePath {
@@ -381,14 +381,14 @@ impl Scope {
     }
 }
 
-struct Import {
+pub(crate) struct Import {
     /// The imported path, or the path before `*`.
-    path: NamePath,
-    kind: ImportKind,
+    pub(crate) path: NamePath,
+    pub(crate) kind: ImportKind,
     span: Span,
 }
 
-enum ImportKind {
+pub(crate) enum ImportKind {
     Name(String),
     Glob,
     /// `as _`
@@ -396,7 +396,7 @@ enum ImportKind {
 }
 
 /// Lists every name that a `use` item imports.
-fn imports(item: &ItemUse) -> Vec<Import> {
+pub(crate) fn imports(item: &ItemUse) -> Vec<Import> {
     let mut imports = Vec::new();
     let absolute = item.leading_colon.is_some();
     collect_imports(&item.tree, absolute, &mut Vec::new(), &mut imports);

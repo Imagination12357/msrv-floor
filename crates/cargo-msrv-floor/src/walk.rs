@@ -7,13 +7,16 @@ use std::path::{Path, PathBuf};
 
 use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
+use syn::visit::{self, Visit};
 use syn::visit_mut::{self, VisitMut};
 use syn::{
     Attribute, Block, Expr, ExprArray, ExprCall, ExprClosure, ExprMatch, ExprMethodCall,
     ExprStruct, ExprTuple, FieldsNamed, FieldsUnnamed, FnArg, ForeignItem, GenericParam, Generics,
-    ImplItem, Item, ItemEnum, ItemForeignMod, ItemImpl, ItemMod, ItemTrait, Lit, Meta, Pat,
-    PatStruct, Signature, Stmt, TraitItem, TypeFnPtr,
+    ImplItem, Item, ItemEnum, ItemExternCrate, ItemForeignMod, ItemImpl, ItemMod, ItemTrait,
+    ItemUse, Lit, Meta, Pat, PatStruct, Signature, Stmt, TraitItem, TypeFnPtr,
 };
+
+use crate::rules::{ImportKind, imports};
 
 pub struct SourceFile {
     pub path: PathBuf,
@@ -25,7 +28,8 @@ pub struct SourceFile {
 
 pub struct Walk {
     pub files: Vec<SourceFile>,
-    /// Number of removed nodes and files that were behind `cfg` or `cfg_attr`.
+    /// Number of removed nodes and files that were behind `cfg`, `cfg_attr` or an
+    /// attribute of the `rustversion` crate.
     pub skipped_cfg: usize,
     pub warnings: Vec<String>,
 }
@@ -74,6 +78,7 @@ pub fn walk(roots: &[PathBuf]) -> Walk {
         let mut cleaner = Cleaner {
             path: &path,
             scope,
+            rustversion: RustversionNames::find(&ast),
             skipped_cfg: 0,
             modules: Vec::new(),
             warnings: Vec::new(),
@@ -146,25 +151,117 @@ impl Scope {
     }
 }
 
+/// The names in a file that refer to the `rustversion` crate and its macros.
+struct RustversionNames {
+    crates: HashSet<String>,
+    macros: HashSet<String>,
+}
+
+impl RustversionNames {
+    fn find(file: &syn::File) -> Self {
+        /// Lists the imports at any depth.
+        #[derive(Default)]
+        struct Finder(Vec<(Vec<String>, ImportKind)>);
+
+        impl Visit<'_> for Finder {
+            fn visit_item_use(&mut self, node: &ItemUse) {
+                let imports = imports(node).into_iter();
+                self.0.extend(imports.map(|i| (i.path.names, i.kind)));
+            }
+
+            fn visit_item_extern_crate(&mut self, node: &ItemExternCrate) {
+                if let Some((_, name)) = &node.rename {
+                    let kind = ImportKind::Name(name.to_string());
+                    self.0.push((vec![node.ident.to_string()], kind));
+                }
+            }
+        }
+
+        let mut finder = Finder::default();
+        visit::visit_file(&mut finder, file);
+
+        let mut names = RustversionNames {
+            crates: HashSet::from(["rustversion".to_string()]),
+            macros: HashSet::new(),
+        };
+        // An import can use the name of a later one.
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (path, kind) in &finder.0 {
+                let is_crate = path.first().is_some_and(|name| names.crates.contains(name));
+                changed |= match (&path[..], kind) {
+                    ([_], ImportKind::Name(name)) if is_crate => names.crates.insert(name.clone()),
+                    ([_, _], ImportKind::Name(name)) if is_crate => {
+                        names.macros.insert(name.clone())
+                    }
+                    ([_], ImportKind::Glob) if is_crate => {
+                        let before = names.macros.len();
+                        names.macros.extend(RUSTVERSION_MACROS.map(String::from));
+                        names.macros.len() > before
+                    }
+                    _ => false,
+                };
+            }
+        }
+        names
+    }
+
+    fn contain(&self, attr: &Attribute) -> bool {
+        let mut segments = attr.path().segments.iter().map(|s| s.ident.to_string());
+        match (segments.next(), segments.next()) {
+            (Some(name), None) => self.macros.contains(&name),
+            (Some(name), Some(_)) => self.crates.contains(&name),
+            _ => false,
+        }
+    }
+}
+
+const RUSTVERSION_MACROS: [&str; 9] = [
+    "stable", "beta", "nightly", "since", "before", "not", "any", "all", "attr",
+];
+
 /// Removes gated nodes and collects the module files that remain declared.
 struct Cleaner<'a> {
     path: &'a Path,
     scope: Scope,
+    rustversion: RustversionNames,
     skipped_cfg: usize,
     modules: Vec<ModuleFile>,
     warnings: Vec<String>,
 }
 
 impl Cleaner<'_> {
+    fn is_gated(&self, attrs: &[Attribute]) -> bool {
+        attrs.iter().any(|attr| {
+            attr.path().is_ident("cfg")
+                || attr.path().is_ident("cfg_attr")
+                || self.rustversion.contain(attr)
+        })
+    }
+
+    /// `syn` attaches the attributes of `#[cfg(x)] a = b` to `a`, so this also
+    /// looks at the leftmost operand.
+    fn is_gated_expr(&self, expr: &Expr) -> bool {
+        let leftmost = match expr {
+            Expr::Assign(e) => Some(&e.left),
+            Expr::Binary(e) => Some(&e.left),
+            Expr::Cast(e) => Some(&e.expr),
+            Expr::Range(e) => e.start.as_ref(),
+            _ => None,
+        };
+        self.is_gated(expr_attrs(expr)) || leftmost.is_some_and(|e| self.is_gated_expr(e))
+    }
+
     /// Returns whether a node with these attributes stays, counting it if not.
     fn keep(&mut self, attrs: &[Attribute]) -> bool {
-        let gated = is_gated(attrs);
+        let gated = self.is_gated(attrs);
         self.skipped_cfg += usize::from(gated);
         !gated
     }
 
     fn keep_expr(&mut self, expr: &Expr) -> bool {
-        let gated = is_gated_expr(expr);
+        let gated = self.is_gated_expr(expr);
         self.skipped_cfg += usize::from(gated);
         !gated
     }
@@ -341,25 +438,6 @@ fn retain<T, P: Default>(list: &mut Punctuated<T, P>, mut keep: impl FnMut(&T) -
         .into_pairs()
         .filter(|pair| keep(pair.value()))
         .collect();
-}
-
-fn is_gated(attrs: &[Attribute]) -> bool {
-    attrs
-        .iter()
-        .any(|attr| attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr"))
-}
-
-/// `syn` attaches the attributes of `#[cfg(x)] a = b` to `a`, so this also
-/// looks at the leftmost operand.
-fn is_gated_expr(expr: &Expr) -> bool {
-    let leftmost = match expr {
-        Expr::Assign(e) => Some(&e.left),
-        Expr::Binary(e) => Some(&e.left),
-        Expr::Cast(e) => Some(&e.expr),
-        Expr::Range(e) => e.start.as_ref(),
-        _ => None,
-    };
-    is_gated(expr_attrs(expr)) || leftmost.is_some_and(|e| is_gated_expr(e))
 }
 
 /// Matches `#[test]`, `#[bench]` and external ones such as `#[tokio::test]`.

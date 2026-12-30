@@ -199,6 +199,61 @@ fn removes_cfg_nodes_of_every_kind() {
 }
 
 #[test]
+fn removes_rustversion_nodes() {
+    let (_dir, walk) = walk_files(&[
+        (
+            "lib.rs",
+            r#"
+            #[rustversion::since(1.80)] use std::gated;
+            #[rustversion::all(stable, not(before(1.80)))] mod gated {}
+            #[::rustversion::attr(since(1.80), must_use)] fn gated() {}
+            impl S { #[rustversion::before(1.80)] fn gated() {} fn kept_method() {} }
+            trait T { #[rustversion::nightly] fn gated(); fn kept_trait_fn(); }
+            extern "C" { #[rustversion::beta] fn gated(); }
+            fn kept() { #[rustversion::any(nightly, beta)] fn gated() {} }
+            #[since(1.80)] fn kept_other_macro() {}
+            #[other::since(1.80)] fn kept_other_crate() {}
+            #[my::rustversion::since(1.80)] fn kept_other_path() {}
+            mod imports;
+            mod crates;
+            mod globs;
+            "#,
+        ),
+        (
+            "imports.rs",
+            r#"
+            #[since(1.80)] fn gated() {}
+            #[until(1.80)] fn gated() {}
+            #[before(1.80)] fn kept() {}
+            use rustversion::{since, before as until};
+            "#,
+        ),
+        (
+            "crates.rs",
+            r#"
+            #[a::since(1.80)] fn gated() {}
+            #[b::since(1.80)] fn gated() {}
+            #[c(1.80)] fn gated() {}
+            fn kept() { use b::not as c; }
+            use a as b;
+            extern crate rustversion as a;
+            "#,
+        ),
+        (
+            "globs.rs",
+            "use *; use rustversion::*; #[stable] fn gated() {} #[inline] fn kept() {}",
+        ),
+    ]);
+    for (file, kept) in walk.files.iter().zip([6, 1, 1, 1]) {
+        let source = file.ast.to_token_stream().to_string();
+        assert!(!source.contains("gated"), "{source}");
+        assert_eq!(source.matches("fn kept").count(), kept, "{source}");
+    }
+    assert_eq!(walk.files.len(), 4);
+    assert_eq!(walk.skipped_cfg, 13);
+}
+
+#[test]
 fn removes_test_and_bench_functions() {
     let (_dir, walk) = walk_files(&[(
         "lib.rs",
