@@ -40,6 +40,8 @@ pub struct SourceFile {
     pub renamed_crates: Vec<String>,
     /// Those that may do so where a glob import is in scope.
     pub glob_crates: Vec<String>,
+    /// Whether the package uses edition 2015.
+    pub edition_2015: bool,
 }
 
 pub struct Walk {
@@ -125,6 +127,7 @@ fn walk_package(package: &SourcePackage, walk: &mut Walk, seen: &mut HashSet<Pat
         walk.files.push(SourceFile {
             renamed_crates: cleaner.renamed_crates,
             glob_crates: Vec::new(),
+            edition_2015: package.edition_2015,
             path,
             ast,
         });

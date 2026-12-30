@@ -24,6 +24,7 @@ fn scan_with(table: &str, source: &str) -> Vec<Finding> {
         ast: syn::parse_file(source).unwrap(),
         renamed_crates: Vec::new(),
         glob_crates: vec!["alloc".to_string()],
+        edition_2015: false,
     };
     scan(&file, &Table::parse(table).unwrap())
 }
@@ -311,6 +312,7 @@ fn ignores_renamed_std_crate() {
         .unwrap(),
         renamed_crates: vec!["core".to_string()],
         glob_crates: Vec::new(),
+        edition_2015: false,
     };
     let findings = scan(&file, &Table::parse(APIS).unwrap());
     assert_eq!(summary(&findings), [(LAZY, Version::new(1, 80, 0), 1)]);
@@ -319,13 +321,14 @@ fn ignores_renamed_std_crate() {
 /// Checks the `(label, line)` of every finding in a package with these files.
 /// The first file is the crate root.
 #[track_caller]
-fn assert_package(files: &[(&str, &str)], expected: &[(&str, u32)]) {
+fn assert_package(edition_2015: bool, files: &[(&str, &str)], expected: &[(&str, u32)]) {
     let dir = tempfile::tempdir().unwrap();
     for (path, source) in files {
         fs::write(dir.path().join(path), source).unwrap();
     }
     let walk = walk(&[SourcePackage {
         targets: vec![dir.path().join(files[0].0)],
+        edition_2015,
         ..SourcePackage::default()
     }]);
     assert!(walk.warnings.is_empty(), "{:?}", walk.warnings);
@@ -347,15 +350,27 @@ fn ignores_std_behind_a_glob_if_the_package_defines_one() {
         "mod shim { #[cfg(x)] pub use poly as std; } mod a;",
         "#[cfg(x)] mod shim { mod inner { pub mod std {} } } mod a;",
     ] {
-        assert_package(&[("lib.rs", shim), ("a.rs", user)], &[]);
+        assert_package(false, &[("lib.rs", shim), ("a.rs", user)], &[]);
         // Without a glob, or for another crate, the module changes nothing.
         let other =
             "use std::sync::LazyLock;\nmod m { use x::*; impl core::error::Error for S {} }";
         assert_package(
+            false,
             &[("lib.rs", shim), ("a.rs", other)],
             &[(LAZY, 1), ("core::error", 2)],
         );
     }
     let same = "mod shim { pub use core as std; } mod a;";
-    assert_package(&[("lib.rs", same), ("a.rs", user)], &[(LAZY, 1)]);
+    assert_package(false, &[("lib.rs", same), ("a.rs", user)], &[(LAZY, 1)]);
+}
+
+/// In edition 2015, `use` does not see the names of its own module.
+#[test]
+fn resolves_imports_from_the_crate_root_in_edition_2015() {
+    let source = "mod compat {} mod child {\n use std::sync as compat;\n use compat::LazyLock;\n}";
+    assert_package(true, &[("lib.rs", source)], &[]);
+    assert_package(false, &[("lib.rs", source)], &[(LAZY, 3)]);
+    // Other paths do.
+    let source = "use std::sync::{self, LazyLock};\ntype A = sync::LazyLock;";
+    assert_package(true, &[("lib.rs", source)], &[(LAZY, 1), (LAZY, 2)]);
 }

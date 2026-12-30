@@ -126,6 +126,14 @@ impl Scanner<'_> {
         Some(names)
     }
 
+    /// Does the same for the path of an import.
+    fn resolve_import(&self, path: &NamePath, depth: usize, fuel: usize) -> Option<Vec<String>> {
+        // In edition 2015 it starts at the crate root, where the names of this
+        // module mean nothing.
+        self.resolve(path, depth, fuel)
+            .filter(|names| !self.file.edition_2015 || *names == path.names)
+    }
+
     fn resolve_name(&self, name: &str, depth: usize, fuel: usize) -> Option<Vec<String>> {
         let fuel = fuel.checked_sub(1)?;
         let mut passed_glob = false;
@@ -139,9 +147,9 @@ impl Scanner<'_> {
                     Binding::Other => None,
                     // `use std;` does not refer to itself.
                     Binding::Import(path) if path.names[0] == name => {
-                        self.resolve(path, index, fuel)
+                        self.resolve_import(path, index, fuel)
                     }
-                    Binding::Import(path) => self.resolve(path, index + 1, fuel),
+                    Binding::Import(path) => self.resolve_import(path, index + 1, fuel),
                 });
                 let target = targets.next()??;
                 return targets
@@ -243,7 +251,7 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
 
     fn visit_item_use(&mut self, node: &'ast ItemUse) {
         for import in imports(node) {
-            let names = self.resolve(&import.path, self.scopes.len(), MAX_IMPORT_CHAIN);
+            let names = self.resolve_import(&import.path, self.scopes.len(), MAX_IMPORT_CHAIN);
             self.api(names, import.span);
         }
     }
