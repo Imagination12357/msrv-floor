@@ -37,6 +37,9 @@
 - crate root의 `extern crate std as core;`처럼 `std`·`core`·`alloc` 이름을 바꾸면(`cfg`가 붙어도) 그 이름의 경로를 크레이트 전체에서 판정하지 않는다. `extern crate core as std;`는 하한을 높일 수 없으므로 예외다.
 - 근거가 없으면 `floor: no requirement found`를 출력한다.
 - 샘플 검증은 `cargo check` 대신 `rustc --emit=metadata`를 쓴다.
+- workspace 멤버의 `rust-version`은 사용자의 주장이지 근거가 아니므로 보고하지 않는다. 다른 멤버의 의존성일 때도 같다.
+- 실제로 쓰이는 의존성은 `cargo tree`로 고른다. `cargo metadata`의 그래프에는 dev-dependency나 다른 멤버만 켠 feature의 의존성도 들어 있어 하한을 높일 수 있다.
+- `required-features`가 있는 target은 분석하지 않는다.
 - `#[test]`, `#[bench]` 함수(`#[tokio::test]`처럼 경로가 `test`나 `bench`로 끝나는 속성 포함)는 제거하되 `skipped_cfg`에 넣지 않는다.
 - trait이나 그 항목에 내장 속성이 아닌 속성이 있으면 `async_fn_in_trait`, `return_position_impl_trait_in_trait`, `generic_associated_types`를 판정하지 않는다.
 
@@ -213,14 +216,14 @@ pub fn load(manifest_path: Option<&Path>) -> anyhow::Result<Project>;
 
 - target과 edition은 `cargo metadata --no-deps`에서 읽는다. 종류는 lib 계열, bin, proc-macro, custom-build만 쓴다.
 - edition 근거: 2018 → 1.31, 2021 → 1.56, 2024 → 1.85. label은 `edition 2021`.
-- 의존성은 `Cargo.lock`이 있을 때만 `cargo metadata --locked --filter-platform <rustc -vV host>`로 읽는다. normal·build 간선만 따라간다. label은 `dependency <name> <version>`.
+- 의존성은 `Cargo.lock`이 있을 때만 `rust-version`을 `cargo metadata --locked --filter-platform <rustc -vV host>`로 읽는다. 쓰이는 패키지는 `cargo tree --locked --edges normal,build --target <host>`로 고른다. label은 `dependency <name> <version>`.
 - 패키지 manifest면 그 패키지만, virtual manifest면 모든 멤버를 본다.
 
 - [ ] **Step 1: Write failing tests** (path 의존성만 써서 네트워크 없이 돈다)
 
 ```rust
 fn reports_edition_floor()            // edition 2021 -> 1.56
-fn reports_path_dependency_rust_version()  // rust-version = "1.70" -> 1.70
+fn reports_path_dependency_rust_version()  // outside the workspace, rust-version = "1.70" -> 1.70
 fn skips_dev_dependency()
 fn warns_without_lockfile_and_creates_none()
 fn warns_on_stale_lockfile()          // Ok(..), warnings non-empty, lock unchanged
@@ -283,6 +286,8 @@ fn cli_exits_nonzero_for_missing_manifest()
 - 항목을 이름으로 재수출하면 그 `use`의 `since`를 쓴다. 재수출된 모듈·타입의 하위 항목은 자기 `since`를 쓴다. 상위 경로와의 최댓값을 만들지 않는다.
 - inherent method는 `Type::method`로 넣는다.
 - `stable`이 아니거나 해석하지 못한 항목은 뺀다. 같은 경로에 버전이 여럿이면 가장 **낮은** 값을 쓴다.
+
+열린 질문: `Type::function` 판정은 옛 버전에서 같은 이름의 확장 trait 함수를 부르는 코드를 오탐할 수 있다. 전체 표로 실제 크레이트를 다시 검사한 뒤 유지할지 정한다.
 
 - [ ] **Step 1: Write failing tests** (`staged_api`를 쓰는 작은 가짜 crate에서 뽑은 JSON fixture와 `accepted.rs`)
 
