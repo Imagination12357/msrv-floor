@@ -113,7 +113,10 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "feat: update table to Rust $RUST"
           gh auth setup-git
-          # The branch may be left over from a run that failed after the push.
-          git push --force origin "table-$RUST"
+          # A run that failed after the push leaves the branch behind. Keep it,
+          # because someone may have added commits.
+          if [ -z "$(git ls-remote --heads origin "refs/heads/table-$RUST")" ]; then
+            git push origin "table-$RUST"
+          fi
           gh pr create --base "$BASE" --head "table-$RUST" \
             --title "feat: update table to Rust $RUST" --body-file "$RUNNER_TEMP/body.md"
