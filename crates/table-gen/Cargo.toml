@@ -1,0 +1,17 @@
+[package]
+name = "table-gen"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+anyhow = "1"
+cargo-msrv-floor = { path = "../cargo-msrv-floor" }
+clap = { version = "4", features = ["derive"] }
+rustdoc-types = "0.61"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
