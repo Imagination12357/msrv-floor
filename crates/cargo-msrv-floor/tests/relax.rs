@@ -149,6 +149,33 @@ fn relaxes_to_the_lowest_possible_version() {
 }
 
 #[test]
+fn finds_patch_versions() {
+    for (edition, versions, expected) in [
+        ("2015", ["1.70.1", "1.71", "1.80"], "1.70.1"),
+        ("2015", ["1.70", "1.70.1", "1.80"], "1.70"),
+        ("2015", ["1.70.1", "1.70.2", "1.70.3"], "1.70.1"),
+        // The search starts at 1.56.0.
+        ("2021", ["1.56.1", "1.56.2", "1.90"], "1.56.1"),
+    ] {
+        let manifest = package(
+            "p",
+            &format!("edition = \"{edition}\"\n[dependencies]\ndep = \"1\""),
+        );
+        let registry = [
+            ("dep", "1.0.0", versions[0], ""),
+            ("dep", "1.1.0", versions[1], ""),
+            ("dep", "1.2.0", versions[2], ""),
+        ];
+        let fixture = Fixture::new(&[("p/Cargo.toml", &manifest)], &registry).lock();
+        let rows = rows(&fixture.relax("p", &[]));
+        assert_eq!(
+            rows[0],
+            format!("{expected} dependency dep 1.0.0 Cargo.toml")
+        );
+    }
+}
+
+#[test]
 fn respects_version_requirements() {
     let manifest = package("p", "[dependencies]\ndep = \"1.1\"");
     let fixture = Fixture::new(&[("p/Cargo.toml", &manifest)], REGISTRY).lock();

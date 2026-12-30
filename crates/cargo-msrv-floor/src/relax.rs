@@ -34,26 +34,31 @@ pub fn relax(
     if highest(&best) <= Some(&start) {
         return Ok(best);
     }
-    // `low` is too low. `high` is known to be possible.
+    // Minor versions below `low` are too low. `high` is known to be possible.
     let mut low = start.minor;
-    let mut high = highest(&best).into_iter().chain(limit).min().cloned();
-    while let Some(version) = &high {
-        let last = match version.patch {
-            0 => version.minor.saturating_sub(1),
-            _ => version.minor,
+    while let Some(high) = highest(&best).into_iter().chain(limit).min().cloned() {
+        let target = if low < high.minor {
+            // Stands for the last patch release.
+            Version::new(1, low + (high.minor - low) / 2, u64::MAX)
+        } else if high.patch > 0 {
+            Version::new(1, high.minor, high.patch - 1)
+        } else {
+            break;
         };
-        if last <= low {
+        if target <= start {
             break;
         }
-        let target = Version::new(1, low + (last - low).div_ceil(2), 0);
         let found = resolve(&target)?;
-        if highest(&found) > Some(&target) {
-            low = target.minor;
-        }
+        let possible = highest(&found) <= Some(&target);
         if highest(&found) < highest(&best) {
             best = found;
         }
-        high = highest(&best).into_iter().chain(limit).min().cloned();
+        if !possible {
+            if target.minor == high.minor {
+                break;
+            }
+            low = target.minor + 1;
+        }
     }
     Ok(best)
 }
