@@ -36,6 +36,8 @@
 - glob import(`use std::sync::*`)로 들어온 이름은 판정하지 않는다.
 - 근거가 없으면 `floor: no requirement found`를 출력한다.
 - 샘플 검증은 `cargo check` 대신 `rustc --emit=metadata`를 쓴다.
+- `#[test]`, `#[bench]` 함수는 제거하되 `skipped_cfg`에 넣지 않는다.
+- trait이나 그 메서드에 내장 속성이 아닌 속성이 있으면 `async_fn_in_trait`와 `return_position_impl_trait_in_trait`를 판정하지 않는다.
 
 ## File Structure
 
@@ -121,7 +123,7 @@ pub struct Walk { pub files: Vec<SourceFile>, pub skipped_cfg: usize, pub warnin
 pub fn walk(roots: &[PathBuf]) -> Walk;
 ```
 
-`walk`는 `cfg`/`cfg_attr`가 붙은 노드(item, impl/trait item, field, variant, statement, expression, match arm)를 AST에서 **제거**하고 개수를 센다. 뒤 단계는 `cfg`를 신경 쓰지 않는다.
+`walk`는 `cfg`/`cfg_attr`가 붙은 노드(item, impl/trait item, field, variant, statement, expression, match arm)를 AST에서 **제거**하고 개수를 센다. 뒤 단계는 `cfg`를 신경 쓰지 않는다. `#[test]`와 `#[bench]` 함수도 제거하지만 개수에는 넣지 않는다.
 
 - [ ] **Step 1: Write failing tests** (임시 디렉터리에 파일을 만든다)
 
@@ -132,6 +134,7 @@ fn follows_mod_tree_only()        // files == {lib.rs, a.rs}, skipped_cfg == 1
 fn keeps_crate_with_inner_cfg_attr()  // lib.rs still contains fn f
 fn resolves_mod_rs_and_path_attr()    // b/mod.rs and #[path = "c_impl.rs"] mod c;
 fn warns_on_parse_error_and_continues() // broken a.rs: files == {lib.rs}, warnings.len() == 1
+fn removes_test_and_bench_functions()   // outside #[cfg(test)], skipped_cfg == 0
 ```
 
 - [ ] **Step 2:** `cargo test -p cargo-msrv-floor --test walk` → FAIL
@@ -159,7 +162,7 @@ fn warns_on_parse_error_and_continues() // broken a.rs: files == {lib.rs}, warni
 | `async_closure` | async closure | `ExprClosure.asyncness` | 1.85 |
 | `let_chains` | let chains | `&&` 안의 `Expr::Let` | 1.88 |
 
-버전은 코드에 넣지 않고 `table.features`에서 읽는다. 표에 없는 feature는 무시한다.
+버전은 코드에 넣지 않고 `table.features`에서 읽는다. 표에 없는 feature는 무시한다. trait이나 그 메서드에 내장 속성이 아닌 속성이 있으면 `async_fn_in_trait`와 `return_position_impl_trait_in_trait`는 판정하지 않는다.
 
 - [ ] **Step 1: Write failing tests** — 규칙마다 양성/음성 샘플 한 쌍
 
@@ -167,7 +170,7 @@ fn warns_on_parse_error_and_continues() // broken a.rs: files == {lib.rs}, warni
 // positive: exactly one finding with the rule's label, version and line
 // negative: scan(..).is_empty()
 fn detects_each_rule()
-fn ignores_near_misses()   // let without else, plain trait type, a && b, const item
+fn ignores_near_misses()   // let without else, plain trait type, a && b, const item, #[async_trait] trait
 fn ignores_feature_missing_from_table()
 ```
 
