@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+pub mod walk;
+
 pub use semver::Version;
 use serde::Deserialize;
 

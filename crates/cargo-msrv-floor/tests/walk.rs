@@ -1,0 +1,205 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
+
+use cargo_msrv_floor::walk::{Walk, walk};
+use quote::ToTokens;
+use tempfile::TempDir;
+
+/// Writes `files` to a temporary directory and walks from `lib.rs`.
+fn walk_files(files: &[(&str, &str)]) -> (TempDir, Walk) {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, source) in files {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
+    let walk = walk(&[dir.path().join("lib.rs")]);
+    (dir, walk)
+}
+
+#[track_caller]
+fn assert_files(dir: &TempDir, walk: &Walk, expected: &[&str]) {
+    let actual: BTreeSet<PathBuf> = walk.files.iter().map(|f| f.path.clone()).collect();
+    let expected: BTreeSet<PathBuf> = expected.iter().map(|p| dir.path().join(p)).collect();
+    assert_eq!(actual, expected, "warnings: {:?}", walk.warnings);
+    assert_eq!(walk.files.len(), expected.len(), "a file is listed twice");
+}
+
+const LIB: &str = "#![cfg_attr(docsrs, feature(x))] mod a; #[cfg(test)] mod t; fn f() {}";
+
+#[test]
+fn follows_mod_tree_only() {
+    let (dir, walk) = walk_files(&[
+        ("lib.rs", LIB),
+        ("a.rs", ""),
+        ("t.rs", ""),
+        ("stray.rs", ""),
+    ]);
+    assert_files(&dir, &walk, &["lib.rs", "a.rs"]);
+    assert_eq!(walk.skipped_cfg, 1);
+    assert!(walk.warnings.is_empty());
+}
+
+#[test]
+fn keeps_crate_with_inner_cfg_attr() {
+    let (_dir, walk) = walk_files(&[("lib.rs", LIB), ("a.rs", "")]);
+    let source = walk.files[0].ast.to_token_stream().to_string();
+    assert!(source.contains("fn f"), "{source}");
+}
+
+#[test]
+fn skips_file_with_inner_cfg() {
+    let (dir, walk) = walk_files(&[
+        ("lib.rs", "mod a;"),
+        ("a.rs", "#![cfg(unix)] mod b;"),
+        ("a/b.rs", ""),
+    ]);
+    assert_files(&dir, &walk, &["lib.rs"]);
+    assert_eq!(walk.skipped_cfg, 1);
+}
+
+#[test]
+fn resolves_mod_rs_and_path_attr() {
+    let (dir, walk) = walk_files(&[
+        ("lib.rs", r#"mod b; #[path = "c_impl.rs"] mod c;"#),
+        ("b/mod.rs", ""),
+        ("c_impl.rs", ""),
+    ]);
+    assert_files(&dir, &walk, &["lib.rs", "b/mod.rs", "c_impl.rs"]);
+}
+
+#[test]
+fn resolves_nested_modules_like_rustc() {
+    let (dir, walk) = walk_files(&[
+        (
+            "lib.rs",
+            r#"mod a; mod b; #[path = "p/q.rs"] mod q; mod r#try;"#,
+        ),
+        (
+            "a.rs",
+            r#"
+            mod x;
+            #[path = "sibling.rs"] mod y;
+            mod inline { mod z; #[path = "w.rs"] mod w; }
+            #[path = "dir"] mod renamed { mod v; }
+            "#,
+        ),
+        ("a/x.rs", ""),
+        ("sibling.rs", ""),
+        ("a/inline/z.rs", ""),
+        ("a/inline/w.rs", ""),
+        ("dir/v.rs", ""),
+        ("b/mod.rs", "mod c;"),
+        ("b/c.rs", ""),
+        // A file loaded through `#[path]` looks for modules next to itself.
+        ("p/q.rs", "mod r;"),
+        ("p/r.rs", ""),
+        ("try.rs", ""),
+    ]);
+    assert_files(
+        &dir,
+        &walk,
+        &[
+            "lib.rs",
+            "a.rs",
+            "a/x.rs",
+            "sibling.rs",
+            "a/inline/z.rs",
+            "a/inline/w.rs",
+            "dir/v.rs",
+            "b/mod.rs",
+            "b/c.rs",
+            "p/q.rs",
+            "p/r.rs",
+            "try.rs",
+        ],
+    );
+    assert!(walk.warnings.is_empty(), "{:?}", walk.warnings);
+}
+
+#[test]
+fn warns_on_parse_error_and_continues() {
+    let (dir, walk) = walk_files(&[("lib.rs", "mod a;"), ("a.rs", "fn {")]);
+    assert_files(&dir, &walk, &["lib.rs"]);
+    assert_eq!(walk.warnings.len(), 1);
+}
+
+#[test]
+fn warns_on_missing_module_and_continues() {
+    let (dir, walk) = walk_files(&[("lib.rs", "mod missing; mod a;"), ("a.rs", "")]);
+    assert_files(&dir, &walk, &["lib.rs", "a.rs"]);
+    assert_eq!(walk.warnings.len(), 1);
+}
+
+#[test]
+fn lists_repeated_file_once() {
+    let (dir, walk) = walk_files(&[
+        (
+            "lib.rs",
+            r#"mod a; #[path = "a.rs"] mod again; #[path = "sub/../a.rs"] mod dots;"#,
+        ),
+        ("a.rs", r#"#[path = "lib.rs"] mod cycle;"#),
+        ("sub/other.rs", ""),
+    ]);
+    assert_files(&dir, &walk, &["lib.rs", "a.rs"]);
+}
+
+#[test]
+fn removes_cfg_nodes_of_every_kind() {
+    // Every node named `gated` carries a `cfg` or `cfg_attr`.
+    let (_dir, walk) = walk_files(&[(
+        "lib.rs",
+        r#"
+        #[cfg_attr(x, derive(Debug))] struct gated;
+        struct S { #[cfg(x)] gated: u8, kept_field: u8 }
+        struct T(#[cfg(x)] gated, u8);
+        enum E { #[cfg(x)] gated, KeptVariant }
+        impl S { #[cfg(x)] fn gated() {} fn kept_method() {} }
+        trait R { #[cfg(x)] fn gated(); fn kept_trait_fn(); }
+        extern "C" { #[cfg(x)] fn gated(); fn kept_foreign_fn(); }
+        fn f<#[cfg(x)] gated, U>(#[cfg(x)] gated: u8, kept_param: u8) {
+            #[cfg(x)] let gated = 1;
+            #[cfg(x)] gated();
+            #[cfg(x)] { gated }
+            #[cfg(x)] gated!();
+            #[cfg(x)] target = gated;
+            call(#[cfg(x)] gated, kept_arg);
+            recv.method(#[cfg(x)] gated);
+            [#[cfg(x)] gated, kept_elem];
+            (#[cfg(x)] gated, 1);
+            S { #[cfg(x)] gated: 1, kept_value: 1 };
+            match 1 { #[cfg(x)] 1 => gated, _ => kept_arm }
+        }
+        "#,
+    )]);
+    let source = walk.files[0].ast.to_token_stream().to_string();
+    assert!(!source.contains("gated"), "{source}");
+    for kept in [
+        "kept_field",
+        "KeptVariant",
+        "kept_method",
+        "kept_trait_fn",
+        "kept_foreign_fn",
+        "kept_param",
+        "kept_arg",
+        "kept_elem",
+        "kept_value",
+        "kept_arm",
+    ] {
+        assert!(source.contains(kept), "{kept} is missing: {source}");
+    }
+    assert_eq!(walk.skipped_cfg, 20);
+}
+
+#[test]
+fn removes_test_and_bench_functions() {
+    let (_dir, walk) = walk_files(&[(
+        "lib.rs",
+        "#[test] fn gated() {} #[bench] fn gated(b: &mut Bencher) {} fn kept() {}",
+    )]);
+    let source = walk.files[0].ast.to_token_stream().to_string();
+    assert!(!source.contains("gated"), "{source}");
+    assert!(source.contains("kept"), "{source}");
+    assert_eq!(walk.skipped_cfg, 0);
+}

@@ -1,0 +1,358 @@
+//! Collects the source files of a crate by following its `mod` tree.
+
+use std::collections::{HashSet, VecDeque};
+use std::fs;
+use std::mem;
+use std::path::{Path, PathBuf};
+
+use syn::ext::IdentExt;
+use syn::punctuated::Punctuated;
+use syn::visit_mut::{self, VisitMut};
+use syn::{
+    Attribute, Block, Expr, ExprArray, ExprCall, ExprMatch, ExprMethodCall, ExprStruct, ExprTuple,
+    FieldsNamed, FieldsUnnamed, FnArg, ForeignItem, GenericParam, Generics, ImplItem, Item,
+    ItemEnum, ItemForeignMod, ItemImpl, ItemMod, ItemTrait, Lit, Meta, Signature, Stmt, TraitItem,
+};
+
+pub struct SourceFile {
+    pub path: PathBuf,
+    /// The parsed file without cfg-gated nodes and test functions.
+    pub ast: syn::File,
+}
+
+pub struct Walk {
+    pub files: Vec<SourceFile>,
+    /// Number of removed nodes and files that were behind `cfg` or `cfg_attr`.
+    pub skipped_cfg: usize,
+    pub warnings: Vec<String>,
+}
+
+/// Parses the crate root files in `roots` and every module file they declare.
+///
+/// Files that cannot be found, read or parsed produce a warning.
+pub fn walk(roots: &[PathBuf]) -> Walk {
+    let mut walk = Walk {
+        files: Vec::new(),
+        skipped_cfg: 0,
+        warnings: Vec::new(),
+    };
+    let mut seen = HashSet::new();
+    let mut queue: VecDeque<ModuleFile> = roots
+        .iter()
+        .map(|root| ModuleFile::new(root.clone(), None))
+        .collect();
+
+    while let Some(ModuleFile { path, scope }) = queue.pop_front() {
+        if !seen.insert(fs::canonicalize(&path).unwrap_or_else(|_| path.clone())) {
+            continue;
+        }
+        let parsed = fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|source| syn::parse_file(&source).map_err(|e| e.to_string()));
+        let mut ast = match parsed {
+            Ok(ast) => ast,
+            Err(error) => {
+                walk.warnings
+                    .push(format!("skipped {}: {error}", path.display()));
+                continue;
+            }
+        };
+        // A file-level `cfg_attr` rarely gates code, so it does not hide the file.
+        if ast.attrs.iter().any(|attr| attr.path().is_ident("cfg")) {
+            walk.skipped_cfg += 1;
+            continue;
+        }
+
+        let mut cleaner = Cleaner {
+            path: &path,
+            scope,
+            skipped_cfg: 0,
+            modules: Vec::new(),
+            warnings: Vec::new(),
+        };
+        cleaner.visit_file_mut(&mut ast);
+        walk.skipped_cfg += cleaner.skipped_cfg;
+        walk.warnings.append(&mut cleaner.warnings);
+        queue.extend(cleaner.modules);
+        walk.files.push(SourceFile { path, ast });
+    }
+    walk
+}
+
+struct ModuleFile {
+    path: PathBuf,
+    scope: Scope,
+}
+
+impl ModuleFile {
+    /// `subdir` is the module name for a `name.rs` file, whose child modules
+    /// live in `name/`. It is `None` for crate roots, `mod.rs` and `#[path]`
+    /// files, whose child modules live next to them.
+    fn new(path: PathBuf, subdir: Option<String>) -> Self {
+        let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
+        ModuleFile {
+            path,
+            scope: Scope { dir, subdir },
+        }
+    }
+}
+
+/// Where `mod` declarations are looked up.
+#[derive(Clone)]
+struct Scope {
+    /// Base directory for `#[path]`.
+    dir: PathBuf,
+    /// Extra directory for modules without `#[path]`.
+    subdir: Option<String>,
+}
+
+impl Scope {
+    fn module_dir(&self) -> PathBuf {
+        match &self.subdir {
+            Some(subdir) => self.dir.join(subdir),
+            None => self.dir.clone(),
+        }
+    }
+}
+
+/// Removes gated nodes and collects the module files that remain declared.
+struct Cleaner<'a> {
+    path: &'a Path,
+    scope: Scope,
+    skipped_cfg: usize,
+    modules: Vec<ModuleFile>,
+    warnings: Vec<String>,
+}
+
+impl Cleaner<'_> {
+    /// Returns whether a node with these attributes stays, counting it if not.
+    fn keep(&mut self, attrs: &[Attribute]) -> bool {
+        let gated = is_gated(attrs);
+        self.skipped_cfg += usize::from(gated);
+        !gated
+    }
+
+    fn keep_expr(&mut self, expr: &Expr) -> bool {
+        let gated = is_gated_expr(expr);
+        self.skipped_cfg += usize::from(gated);
+        !gated
+    }
+
+    fn keep_item(&mut self, item: &Item) -> bool {
+        self.keep(item_attrs(item)) && !matches!(item, Item::Fn(f) if is_test(&f.attrs))
+    }
+
+    fn keep_stmt(&mut self, stmt: &Stmt) -> bool {
+        match stmt {
+            Stmt::Local(local) => self.keep(&local.attrs),
+            Stmt::Item(item) => self.keep_item(item),
+            Stmt::Expr(expr, _) => self.keep_expr(expr),
+            Stmt::Macro(mac) => self.keep(&mac.attrs),
+        }
+    }
+
+    fn retain_exprs<P: Default>(&mut self, exprs: &mut Punctuated<Expr, P>) {
+        retain(exprs, |expr| self.keep_expr(expr));
+    }
+}
+
+impl VisitMut for Cleaner<'_> {
+    fn visit_file_mut(&mut self, node: &mut syn::File) {
+        node.items.retain(|item| self.keep_item(item));
+        visit_mut::visit_file_mut(self, node);
+    }
+
+    fn visit_item_mod_mut(&mut self, node: &mut ItemMod) {
+        let name = node.ident.unraw().to_string();
+        let path_attr = path_attr(&node.attrs);
+
+        if let Some((_, items)) = &mut node.content {
+            items.retain(|item| self.keep_item(item));
+            let dir = match path_attr {
+                Some(path) => self.scope.dir.join(path),
+                None => self.scope.module_dir().join(name),
+            };
+            let outer = mem::replace(&mut self.scope, Scope { dir, subdir: None });
+            visit_mut::visit_item_mod_mut(self, node);
+            self.scope = outer;
+            return;
+        }
+
+        if let Some(path) = path_attr {
+            let path = self.scope.dir.join(path);
+            self.modules.push(ModuleFile::new(path, None));
+            return;
+        }
+        let dir = self.scope.module_dir();
+        let file = dir.join(format!("{name}.rs"));
+        let mod_rs = dir.join(&name).join("mod.rs");
+        // rustc rejects a module that has both files.
+        match (file.is_file(), mod_rs.is_file()) {
+            (true, false) => self.modules.push(ModuleFile::new(file, Some(name))),
+            (false, true) => self.modules.push(ModuleFile::new(mod_rs, None)),
+            (found, _) => self.warnings.push(format!(
+                "skipped module `{name}` declared in {}: {}",
+                self.path.display(),
+                if found {
+                    "ambiguous file"
+                } else {
+                    "file not found"
+                },
+            )),
+        }
+    }
+
+    fn visit_block_mut(&mut self, node: &mut Block) {
+        node.stmts.retain(|stmt| self.keep_stmt(stmt));
+        visit_mut::visit_block_mut(self, node);
+    }
+
+    fn visit_item_impl_mut(&mut self, node: &mut ItemImpl) {
+        node.items.retain(|item| self.keep(impl_item_attrs(item)));
+        visit_mut::visit_item_impl_mut(self, node);
+    }
+
+    fn visit_item_trait_mut(&mut self, node: &mut ItemTrait) {
+        node.items.retain(|item| self.keep(trait_item_attrs(item)));
+        visit_mut::visit_item_trait_mut(self, node);
+    }
+
+    fn visit_item_foreign_mod_mut(&mut self, node: &mut ItemForeignMod) {
+        node.items
+            .retain(|item| self.keep(foreign_item_attrs(item)));
+        visit_mut::visit_item_foreign_mod_mut(self, node);
+    }
+
+    fn visit_item_enum_mut(&mut self, node: &mut ItemEnum) {
+        retain(&mut node.variants, |variant| self.keep(&variant.attrs));
+        visit_mut::visit_item_enum_mut(self, node);
+    }
+
+    fn visit_fields_named_mut(&mut self, node: &mut FieldsNamed) {
+        retain(&mut node.named, |field| self.keep(&field.attrs));
+        visit_mut::visit_fields_named_mut(self, node);
+    }
+
+    fn visit_fields_unnamed_mut(&mut self, node: &mut FieldsUnnamed) {
+        retain(&mut node.unnamed, |field| self.keep(&field.attrs));
+        visit_mut::visit_fields_unnamed_mut(self, node);
+    }
+
+    fn visit_generics_mut(&mut self, node: &mut Generics) {
+        retain(&mut node.params, |param| {
+            self.keep(match param {
+                GenericParam::Lifetime(p) => &p.attrs,
+                GenericParam::Type(p) => &p.attrs,
+                GenericParam::Const(p) => &p.attrs,
+            })
+        });
+        visit_mut::visit_generics_mut(self, node);
+    }
+
+    fn visit_signature_mut(&mut self, node: &mut Signature) {
+        retain(&mut node.inputs, |input| {
+            self.keep(match input {
+                FnArg::Receiver(arg) => &arg.attrs,
+                FnArg::Typed(arg) => &arg.attrs,
+            })
+        });
+        visit_mut::visit_signature_mut(self, node);
+    }
+
+    fn visit_expr_match_mut(&mut self, node: &mut ExprMatch) {
+        node.arms.retain(|arm| self.keep(&arm.attrs));
+        visit_mut::visit_expr_match_mut(self, node);
+    }
+
+    fn visit_expr_struct_mut(&mut self, node: &mut ExprStruct) {
+        retain(&mut node.fields, |field| self.keep(&field.attrs));
+        visit_mut::visit_expr_struct_mut(self, node);
+    }
+
+    fn visit_expr_array_mut(&mut self, node: &mut ExprArray) {
+        self.retain_exprs(&mut node.elems);
+        visit_mut::visit_expr_array_mut(self, node);
+    }
+
+    fn visit_expr_tuple_mut(&mut self, node: &mut ExprTuple) {
+        self.retain_exprs(&mut node.elems);
+        visit_mut::visit_expr_tuple_mut(self, node);
+    }
+
+    fn visit_expr_call_mut(&mut self, node: &mut ExprCall) {
+        self.retain_exprs(&mut node.args);
+        visit_mut::visit_expr_call_mut(self, node);
+    }
+
+    fn visit_expr_method_call_mut(&mut self, node: &mut ExprMethodCall) {
+        self.retain_exprs(&mut node.args);
+        visit_mut::visit_expr_method_call_mut(self, node);
+    }
+}
+
+fn retain<T, P: Default>(list: &mut Punctuated<T, P>, mut keep: impl FnMut(&T) -> bool) {
+    *list = mem::take(list)
+        .into_pairs()
+        .filter(|pair| keep(pair.value()))
+        .collect();
+}
+
+fn is_gated(attrs: &[Attribute]) -> bool {
+    attrs
+        .iter()
+        .any(|attr| attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr"))
+}
+
+/// `syn` attaches the attributes of `#[cfg(x)] a = b` to `a`, so this also
+/// looks at the leftmost operand.
+fn is_gated_expr(expr: &Expr) -> bool {
+    let leftmost = match expr {
+        Expr::Assign(e) => Some(&e.left),
+        Expr::Binary(e) => Some(&e.left),
+        Expr::Cast(e) => Some(&e.expr),
+        Expr::Range(e) => e.start.as_ref(),
+        _ => None,
+    };
+    is_gated(expr_attrs(expr)) || leftmost.is_some_and(|e| is_gated_expr(e))
+}
+
+fn is_test(attrs: &[Attribute]) -> bool {
+    attrs
+        .iter()
+        .any(|attr| attr.path().is_ident("test") || attr.path().is_ident("bench"))
+}
+
+/// Returns the value of `#[path = "..."]`.
+fn path_attr(attrs: &[Attribute]) -> Option<String> {
+    attrs.iter().find_map(|attr| match &attr.meta {
+        Meta::NameValue(meta) if meta.path.is_ident("path") => match &meta.value {
+            Expr::Lit(value) => match &value.lit {
+                Lit::Str(path) => Some(path.value()),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// Defines a function that returns the attributes of a `syn` enum's variants.
+macro_rules! attrs_fn {
+    ($name:ident, $ty:ident: $($variant:ident)*) => {
+        fn $name(node: &$ty) -> &[Attribute] {
+            match node {
+                $($ty::$variant(node) => &node.attrs,)*
+                _ => &[],
+            }
+        }
+    };
+}
+
+attrs_fn!(item_attrs, Item: Const Enum ExternCrate Fn ForeignMod Impl Macro Mod Static Struct Trait
+    TraitAlias Type Union Use);
+attrs_fn!(impl_item_attrs, ImplItem: Const Fn Type Macro);
+attrs_fn!(trait_item_attrs, TraitItem: Const Fn Type Macro);
+attrs_fn!(foreign_item_attrs, ForeignItem: Fn Static Type Macro);
+attrs_fn!(expr_attrs, Expr: Array Assign Async Await Binary Block Break Call Cast Closure Const
+    Continue Field ForLoop Group If Index Infer Let Lit Loop Macro Match MethodCall Paren Path Range
+    RawAddr Reference Repeat Return Struct Try TryBlock Tuple Unary Unsafe While Yield);
