@@ -88,6 +88,10 @@ fn extracts_stable_items_and_variants() {
             "globbed::from_private 1.31.0",
             "moved 1.0.0",
             "moved::Moved 1.77.0",
+            "prelude 1.0.0",
+            "prelude::rust_2021 1.55.0",
+            "prelude::rust_2021::Lock 1.38.0",
+            "prelude::v1 1.0.0",
             "sync 1.0.0",
             "sync::Lock 1.5.0",
         ]
@@ -152,6 +156,13 @@ fn skips_associated_functions_and_constants() {
         assert!(table.apis.contains_key(path), "{path}");
         assert_eq!(apis(&table, &format!("{path}::")), [""; 0], "{path}");
     }
+}
+
+/// Some items of the prelude are imported in another way than in Rust 1.0, so
+/// they have the version of the new import.
+#[test]
+fn skips_items_of_the_first_prelude() {
+    assert_eq!(apis(&table(), "fake_core::prelude::v1"), [" 1.0.0"]);
 }
 
 #[test]

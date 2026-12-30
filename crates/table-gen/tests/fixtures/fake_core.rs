@@ -86,3 +86,19 @@ pub mod cycle {
 macro_rules! fake_macro {
     () => {};
 }
+
+#[stable(feature = "rust1", since = "1.0.0")]
+pub mod prelude {
+    /// Its items were here before, through another import.
+    #[stable(feature = "rust1", since = "1.0.0")]
+    pub mod v1 {
+        #[stable(feature = "builtin_macro_prelude", since = "1.38.0")]
+        pub use super::super::sync::Lock;
+    }
+
+    #[stable(feature = "prelude_2021", since = "1.55.0")]
+    pub mod rust_2021 {
+        #[stable(feature = "prelude_2021", since = "1.55.0")]
+        pub use super::v1::*;
+    }
+}

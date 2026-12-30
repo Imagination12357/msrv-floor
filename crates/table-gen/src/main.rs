@@ -208,6 +208,11 @@ impl<'a> Walker<'a> {
             ItemEnum::Enum(item) => &item.variants,
             _ => return,
         };
+        // The rustdoc JSON only has the current imports of the prelude. Some are
+        // newer than the names they provide: `Clone` has 1.38 instead of 1.0.
+        if path.ends_with("::prelude::v1") {
+            return;
+        }
         let key: *const Item = opener;
         if !self.open.contains(&key) {
             self.open.push(key);
