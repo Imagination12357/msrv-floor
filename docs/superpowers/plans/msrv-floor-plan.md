@@ -37,7 +37,7 @@
 - 근거가 없으면 `floor: no requirement found`를 출력한다.
 - 샘플 검증은 `cargo check` 대신 `rustc --emit=metadata`를 쓴다.
 - `#[test]`, `#[bench]` 함수(`#[tokio::test]`처럼 경로가 `test`나 `bench`로 끝나는 속성 포함)는 제거하되 `skipped_cfg`에 넣지 않는다.
-- trait이나 그 메서드에 내장 속성이 아닌 속성이 있으면 `async_fn_in_trait`와 `return_position_impl_trait_in_trait`를 판정하지 않는다.
+- trait이나 그 항목에 내장 속성이 아닌 속성이 있으면 `async_fn_in_trait`, `return_position_impl_trait_in_trait`, `generic_associated_types`를 판정하지 않는다.
 
 ## File Structure
 
@@ -162,7 +162,7 @@ fn removes_test_and_bench_functions()   // outside #[cfg(test)], skipped_cfg == 
 | `async_closure` | async closure | `ExprClosure.asyncness` | 1.85 |
 | `let_chains` | let chains | `&&` 안의 `Expr::Let` | 1.88 |
 
-버전은 코드에 넣지 않고 `table.features`에서 읽는다. 표에 없는 feature는 무시한다. trait이나 그 메서드에 내장 속성이 아닌 속성이 있으면 `async_fn_in_trait`와 `return_position_impl_trait_in_trait`는 판정하지 않는다.
+버전은 코드에 넣지 않고 `table.features`에서 읽는다. 표에 없는 feature는 무시한다. trait이나 그 메서드에 내장 속성이 아닌 속성이 있으면 `async_fn_in_trait`, `return_position_impl_trait_in_trait`, `generic_associated_types`는 판정하지 않는다.
 
 - [ ] **Step 1: Write failing tests** — 규칙마다 양성/음성 샘플 한 쌍
 
