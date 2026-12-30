@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.85"
 description = "Find a lower bound on your Rust project's MSRV without compiling it."
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/Imagination12357/msrv-floor"
 
 [dependencies]
 anyhow = "1"
