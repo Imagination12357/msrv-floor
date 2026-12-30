@@ -93,8 +93,8 @@ impl Scanner<'_> {
     }
 
     /// Reports the newest item on a standard library path, if there is one.
-    fn api(&mut self, path: &NamePath, span: Span) {
-        let Some(names) = self.resolve(path, self.scopes.len(), MAX_IMPORT_CHAIN) else {
+    fn api(&mut self, names: Option<Vec<String>>, span: Span) {
+        let Some(names) = names else {
             return;
         };
         let mut newest: Option<(&Version, String)> = None;
@@ -150,9 +150,7 @@ impl Scanner<'_> {
             }
             passed_glob |= scope.has_glob;
         }
-        // Crates often have their own `alloc` module, but hardly ever their own
-        // `std` or `core` behind a glob.
-        let hidden = passed_glob && name == "alloc";
+        let hidden = passed_glob && self.file.glob_crates.iter().any(|hidden| hidden == name);
         (self.is_std_crate(name) && !hidden).then(|| vec![name.to_string()])
     }
 
@@ -245,13 +243,15 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
 
     fn visit_item_use(&mut self, node: &'ast ItemUse) {
         for import in imports(node) {
-            self.api(&import.path, import.span);
+            let names = self.resolve(&import.path, self.scopes.len(), MAX_IMPORT_CHAIN);
+            self.api(names, import.span);
         }
     }
 
     fn visit_path(&mut self, node: &'ast Path) {
         if let Some(first) = node.segments.first() {
-            self.api(&NamePath::new(node), first.ident.span());
+            let names = self.resolve(&NamePath::new(node), self.scopes.len(), MAX_IMPORT_CHAIN);
+            self.api(names, first.ident.span());
         }
         visit::visit_path(self, node);
     }

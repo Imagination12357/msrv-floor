@@ -1,7 +1,8 @@
+use std::fs;
 use std::path::PathBuf;
 
 use cargo_msrv_floor::rules::{RULES, scan};
-use cargo_msrv_floor::walk::SourceFile;
+use cargo_msrv_floor::walk::{SourceFile, SourcePackage, walk};
 use cargo_msrv_floor::{Finding, Table, Version};
 
 const TABLE: &str = r#"
@@ -22,6 +23,7 @@ fn scan_with(table: &str, source: &str) -> Vec<Finding> {
         path: PathBuf::from("lib.rs"),
         ast: syn::parse_file(source).unwrap(),
         renamed_crates: Vec::new(),
+        glob_crates: vec!["alloc".to_string()],
     };
     scan(&file, &Table::parse(table).unwrap())
 }
@@ -308,7 +310,52 @@ fn ignores_renamed_std_crate() {
         )
         .unwrap(),
         renamed_crates: vec!["core".to_string()],
+        glob_crates: Vec::new(),
     };
     let findings = scan(&file, &Table::parse(APIS).unwrap());
     assert_eq!(summary(&findings), [(LAZY, Version::new(1, 80, 0), 1)]);
+}
+
+/// Checks the `(label, line)` of every finding in a package with these files.
+/// The first file is the crate root.
+#[track_caller]
+fn assert_package(files: &[(&str, &str)], expected: &[(&str, u32)]) {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, source) in files {
+        fs::write(dir.path().join(path), source).unwrap();
+    }
+    let walk = walk(&[SourcePackage {
+        targets: vec![dir.path().join(files[0].0)],
+        ..SourcePackage::default()
+    }]);
+    assert!(walk.warnings.is_empty(), "{:?}", walk.warnings);
+    let table = Table::parse(APIS).unwrap();
+    let findings: Vec<Finding> = walk.files.iter().flat_map(|f| scan(f, &table)).collect();
+    let actual: Vec<_> = findings
+        .iter()
+        .map(|f| (f.label.as_str(), f.location.line.unwrap()))
+        .collect();
+    assert_eq!(actual, expected, "{files:?}");
+}
+
+/// A glob can only bring in a module called `std` if the package has one.
+#[test]
+fn ignores_std_behind_a_glob_if_the_package_defines_one() {
+    let user = "use crate::shim::*; type A = std::sync::LazyLock;";
+    for shim in [
+        "mod shim { pub mod std {} } mod a;",
+        "mod shim { #[cfg(x)] pub use poly as std; } mod a;",
+        "#[cfg(x)] mod shim { mod inner { pub mod std {} } } mod a;",
+    ] {
+        assert_package(&[("lib.rs", shim), ("a.rs", user)], &[]);
+        // Without a glob, or for another crate, the module changes nothing.
+        let other =
+            "use std::sync::LazyLock;\nmod m { use x::*; impl core::error::Error for S {} }";
+        assert_package(
+            &[("lib.rs", shim), ("a.rs", other)],
+            &[(LAZY, 1), ("core::error", 2)],
+        );
+    }
+    let same = "mod shim { pub use core as std; } mod a;";
+    assert_package(&[("lib.rs", same), ("a.rs", user)], &[(LAZY, 1)]);
 }

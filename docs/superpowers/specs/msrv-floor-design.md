@@ -63,6 +63,7 @@ Rust 프로젝트의 MSRV **하한**을 컴파일 없이 빠르게 추린다. �
 - trait이나 그 메서드에 내장 속성이 아닌 속성(예: `#[async_trait]`, `#[nougat::gat]`)이 있으면 trait의 `async fn`, 반환 위치 `impl Trait`, generic associated type을 판정하지 않는다. 외부 매크로가 코드를 바꿀 수 있다.
 - 같은 이름의 로컬 정의나 import가 있으면 `std`로 보지 않는다.
 - `core`, `alloc`, `std`라는 이름이 다른 것을 뜻할 수 있으면 그 이름의 경로를 판정하지 않는다.
+  - glob import가 그 이름을 가져올 수 있으면 그 범위에서 적용한다. `std`와 `core`는 패키지의 어느 모듈에 그 이름이 있을 때만 그렇게 본다.
   - 건너뛴 코드가 그 이름을 정의하거나 import하면 그 파일에서 적용한다.
   - `Cargo.toml`의 의존성이나 경로 의존성의 `[lib]`가 그 이름이거나, edition 2015 크레이트의 루트에 그 이름이 있으면 패키지 전체에 적용한다.
 - `lib`, `bin`, `build.rs`에서 `mod` 트리를 따라간 파일만 본다. `tests`, `examples`, `benches`는 제외한다.

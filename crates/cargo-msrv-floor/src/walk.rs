@@ -38,6 +38,8 @@ pub struct SourceFile {
     pub ast: syn::File,
     /// Names among `std`, `core` and `alloc` that may refer to something else.
     pub renamed_crates: Vec<String>,
+    /// Those that may do so where a glob import is in scope.
+    pub glob_crates: Vec<String>,
 }
 
 pub struct Walk {
@@ -67,6 +69,9 @@ pub fn walk(packages: &[SourcePackage]) -> Walk {
 fn walk_package(package: &SourcePackage, walk: &mut Walk, seen: &mut HashSet<PathBuf>) {
     let first_file = walk.files.len();
     let mut renamed_crates = package.renamed_crates.clone();
+    // Crates often have their own `alloc` module, so any glob may bring it in. The
+    // others only count if a module of this package has such an item.
+    let mut glob_crates = vec!["alloc".to_string()];
     let mut queue: VecDeque<ModuleFile> = package
         .targets
         .iter()
@@ -88,6 +93,7 @@ fn walk_package(package: &SourcePackage, walk: &mut Walk, seen: &mut HashSet<Pat
                 continue;
             }
         };
+        find_glob_crates(&ast.items, &mut glob_crates);
         if ast.attrs.iter().any(|attr| gates_file(&attr.meta)) {
             walk.skipped_cfg += 1;
             continue;
@@ -118,6 +124,7 @@ fn walk_package(package: &SourcePackage, walk: &mut Walk, seen: &mut HashSet<Pat
         queue.extend(cleaner.modules);
         walk.files.push(SourceFile {
             renamed_crates: cleaner.renamed_crates,
+            glob_crates: Vec::new(),
             path,
             ast,
         });
@@ -126,6 +133,21 @@ fn walk_package(package: &SourcePackage, walk: &mut Walk, seen: &mut HashSet<Pat
         file.renamed_crates.extend_from_slice(&renamed_crates);
         file.renamed_crates.sort();
         file.renamed_crates.dedup();
+        file.glob_crates.clone_from(&glob_crates);
+    }
+}
+
+/// Adds the names of standard library crates that a module among `items`, at any
+/// depth, gives to something else. Gated items count too.
+fn find_glob_crates(items: &[Item], names: &mut Vec<String>) {
+    names.extend(renamed_std_crates(items.iter()));
+    for item in items {
+        let Item::Mod(module) = item else {
+            continue;
+        };
+        if let Some((_, items)) = &module.content {
+            find_glob_crates(items, names);
+        }
     }
 }
 
