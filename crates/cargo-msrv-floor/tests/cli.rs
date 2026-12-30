@@ -47,13 +47,13 @@ fn analyzes_sources_and_metadata() {
     labels.sort();
     assert_eq!(labels, ["edition 2021", "std::sync::LazyLock"]);
     assert_eq!(analysis.skipped_cfg, 1);
-    // The missing lock file and the broken module.
-    assert_eq!(analysis.warnings.len(), 2, "{:?}", analysis.warnings);
+    // The broken module.
+    assert_eq!(analysis.warnings.len(), 1, "{:?}", analysis.warnings);
 }
 
 #[test]
 fn cli_prints_report_and_sends_warnings_to_stderr() {
-    let dir = project("2021", "");
+    let dir = project("2021", "mod missing;");
     let from_dir = run(&dir.path().join("src"), &[]);
     let manifest = dir.path().join("Cargo.toml");
     let from_path = run(
@@ -71,10 +71,9 @@ fn cli_prints_report_and_sends_warnings_to_stderr() {
             stdout.ends_with("\n\n1.56  edition 2021  Cargo.toml\n"),
             "{stdout}"
         );
-        assert_eq!(
-            String::from_utf8_lossy(&output.stderr),
-            "warning: skipped dependencies: Cargo.lock not found\n"
-        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.starts_with("warning: "), "{stderr}");
+        assert!(stderr.contains("missing"), "{stderr}");
     }
 }
 

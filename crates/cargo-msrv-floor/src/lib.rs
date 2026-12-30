@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub mod project;
+mod relax;
 pub mod rules;
 pub mod walk;
 
@@ -85,17 +86,19 @@ pub struct Analysis {
 ///
 /// Problems with single files or with dependencies become warnings.
 pub fn analyze(manifest_path: Option<&Path>, table: &Table) -> anyhow::Result<Analysis> {
-    let project = project::load(manifest_path)?;
+    let mut project = project::load(manifest_path)?;
     let walk = walk::walk(&project.targets);
+    for file in &walk.files {
+        project.findings.extend(rules::scan(file, table));
+    }
+    let floor = project::highest(&project.findings).cloned();
+    project.add_dependencies(floor.as_ref());
     let mut analysis = Analysis {
         root: project.root,
         findings: project.findings,
         skipped_cfg: walk.skipped_cfg,
         warnings: project.warnings,
     };
-    for file in &walk.files {
-        analysis.findings.extend(rules::scan(file, table));
-    }
     analysis.warnings.extend(walk.warnings);
     Ok(analysis)
 }

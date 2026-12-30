@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, bail};
-use cargo_metadata::{Edition, MetadataCommand, Package, Target, TargetKind};
+use cargo_metadata::{DependencyKind, Edition, Metadata, MetadataCommand};
+use cargo_metadata::{Package, Target, TargetKind};
 
+use crate::relax::{Workspace, relax};
 use crate::{Finding, Location, Version};
 
 pub struct Project {
@@ -20,12 +22,14 @@ pub struct Project {
     /// Requirements of the editions and dependencies.
     pub findings: Vec<Finding>,
     pub warnings: Vec<String>,
+    /// The workspace without dependencies.
+    metadata: Metadata,
+    /// The manifest of the analysed package, or `None` for every member.
+    package: Option<PathBuf>,
 }
 
 /// Loads the package of `manifest_path`, or every member if it is a virtual
 /// workspace. Without a path, the manifest is searched like Cargo does.
-///
-/// Problems with dependencies only produce a warning.
 pub fn load(manifest_path: Option<&Path>) -> anyhow::Result<Project> {
     let manifest = match manifest_path {
         Some(path) => path.to_path_buf(),
@@ -47,7 +51,7 @@ pub fn load(manifest_path: Option<&Path>) -> anyhow::Result<Project> {
         None => members,
     };
 
-    let mut project = Project {
+    Ok(Project {
         root: metadata.workspace_root.clone().into(),
         targets: packages
             .iter()
@@ -57,22 +61,90 @@ pub fn load(manifest_path: Option<&Path>) -> anyhow::Result<Project> {
             .collect(),
         findings: packages.iter().filter_map(|p| edition_floor(p)).collect(),
         warnings: Vec::new(),
-    };
+        package: own.map(|package| package.manifest_path.clone().into()),
+        metadata,
+    })
+}
 
-    let lock = project.root.join("Cargo.lock");
-    if !lock.is_file() {
-        project
-            .warnings
-            .push("skipped dependencies: Cargo.lock not found".to_string());
-        return Ok(project);
+impl Project {
+    /// Adds the requirements of the dependencies. Problems only produce a warning.
+    ///
+    /// The versions in the lock file are not evidence if the manifests allow
+    /// older ones, so those are tried first. `floor` is the highest requirement
+    /// so far. Dependencies that need no more than that are left as they are.
+    pub fn add_dependencies(&mut self, floor: Option<&Version>) {
+        if !self.has_dependencies() {
+            return;
+        }
+        let locked = self.locked_dependencies();
+        let relaxed = match &locked {
+            Ok(locked) if highest(locked) <= floor => None,
+            _ => {
+                let limit = locked.as_ref().ok().and_then(|locked| highest(locked));
+                Some(self.relaxed_dependencies(floor, limit))
+            }
+        };
+        let findings = match (locked, relaxed) {
+            (Ok(locked), None) => locked,
+            (Ok(locked), Some(Ok(relaxed))) if highest(&relaxed) > highest(&locked) => locked,
+            (_, Some(Ok(relaxed))) => relaxed,
+            (Ok(locked), Some(Err(error))) => {
+                self.warnings.push(format!(
+                    "used the dependency versions in Cargo.lock, older ones may be possible: {error:#}"
+                ));
+                locked
+            }
+            (Err(locked), Some(Err(error))) => {
+                self.warnings
+                    .push(format!("skipped dependencies: {locked:#}; {error:#}"));
+                return;
+            }
+            (Err(_), None) => unreachable!("only a usable lock file makes relaxing unnecessary"),
+        };
+        self.findings.extend(findings);
     }
-    match dependency_floors(&manifest, own.is_none(), &lock) {
-        Ok(findings) => project.findings.extend(findings),
-        Err(error) => project
-            .warnings
-            .push(format!("skipped dependencies: {error:#}")),
+
+    fn has_dependencies(&self) -> bool {
+        self.metadata
+            .workspace_packages()
+            .iter()
+            .filter(|p| {
+                let manifest = p.manifest_path.as_std_path();
+                self.package.as_ref().is_none_or(|own| own == manifest)
+            })
+            .flat_map(|p| &p.dependencies)
+            .any(|dependency| dependency.kind != DependencyKind::Development)
     }
-    Ok(project)
+
+    /// The manifest that stands for the whole analysis.
+    fn manifest(&self) -> PathBuf {
+        let root = || self.root.join("Cargo.toml");
+        self.package.clone().unwrap_or_else(root)
+    }
+
+    fn locked_dependencies(&self) -> anyhow::Result<Vec<Finding>> {
+        let lock = self.root.join("Cargo.lock");
+        if !lock.is_file() {
+            bail!("Cargo.lock not found");
+        }
+        dependency_floors(&self.manifest(), self.package.is_none(), &host()?, &lock)
+    }
+
+    fn relaxed_dependencies(
+        &self,
+        floor: Option<&Version>,
+        limit: Option<&Version>,
+    ) -> anyhow::Result<Vec<Finding>> {
+        let host = host()?;
+        let workspace = Workspace::copy(&self.metadata, self.package.as_deref())?;
+        relax(&workspace, floor, limit, |manifest| {
+            dependency_floors(manifest, self.package.is_none(), &host, &self.manifest())
+        })
+    }
+}
+
+pub(crate) fn highest(findings: &[Finding]) -> Option<&Version> {
+    findings.iter().map(|finding| &finding.version).max()
 }
 
 fn find_manifest() -> anyhow::Result<PathBuf> {
@@ -114,18 +186,18 @@ fn edition_floor(package: &Package) -> Option<Finding> {
 /// Returns the `rust-version` of every dependency that a normal build uses.
 ///
 /// Workspace members are left out: their `rust-version` is what the user
-/// claims, not evidence. The location is `lock`, which selects the versions.
+/// claims, not evidence. The location is `source`, which determines the versions.
 fn dependency_floors(
     manifest: &Path,
     whole_workspace: bool,
-    lock: &Path,
+    host: &str,
+    source: &Path,
 ) -> anyhow::Result<Vec<Finding>> {
-    let host = host()?;
     let metadata = MetadataCommand::new()
         .manifest_path(manifest)
-        .other_options(["--locked", "--filter-platform", &host].map(String::from))
+        .other_options(["--locked", "--filter-platform", host].map(String::from))
         .exec()?;
-    let used = used_packages(manifest, whole_workspace, &host)?;
+    let used = used_packages(manifest, whole_workspace, host)?;
 
     let mut findings = Vec::new();
     for (name, version) in used {
@@ -146,7 +218,7 @@ fn dependency_floors(
                 version: rust_version.clone(),
                 label: format!("dependency {name} {version}"),
                 location: Location {
-                    file: lock.to_path_buf(),
+                    file: source.to_path_buf(),
                     line: None,
                 },
             });
@@ -164,8 +236,7 @@ fn used_packages(
     whole_workspace: bool,
     host: &str,
 ) -> anyhow::Result<BTreeSet<(String, Version)>> {
-    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let mut command = Command::new(cargo);
+    let mut command = cargo();
     command
         .args(["tree", "--locked", "--edges", "normal,build"])
         .args(["--prefix", "none", "--format", "{p}", "--target", host])
@@ -175,7 +246,7 @@ fn used_packages(
         command.arg("--workspace");
     }
     // Lines look like `name v1.2.3 (source) (*)`.
-    let packages = output(command)?
+    let packages = output(&mut command)?
         .lines()
         .filter_map(|line| {
             let mut words = line.split_whitespace();
@@ -189,22 +260,27 @@ fn used_packages(
 
 fn host() -> anyhow::Result<String> {
     let rustc = env::var_os("RUSTC").unwrap_or_else(|| OsString::from("rustc"));
-    let mut command = Command::new(rustc);
-    command.arg("-vV");
-    output(command)?
+    output(Command::new(rustc).arg("-vV"))?
         .lines()
         .find_map(|line| line.strip_prefix("host: "))
         .map(String::from)
         .context("rustc did not report its host")
 }
 
-fn output(mut command: Command) -> anyhow::Result<String> {
+pub(crate) fn cargo() -> Command {
+    Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+}
+
+pub(crate) fn output(command: &mut Command) -> anyhow::Result<String> {
     let program = command.get_program().to_string_lossy().into_owned();
     let output = command
         .output()
         .with_context(|| format!("could not run {program}"))?;
     if !output.status.success() {
-        bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        // Warnings and progress messages come before the error.
+        let error = stderr.split_once("error: ").map_or(&*stderr, |(_, e)| e);
+        bail!("{}", error.trim());
     }
     Ok(String::from_utf8(output.stdout)?)
 }

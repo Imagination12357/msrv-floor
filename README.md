@@ -21,10 +21,10 @@ $ cargo msrv-floor --top 3
 floor: >= 1.85   (table: Rust 1.101.0)
 
 1.85  edition 2024                                  crates/cargo-msrv-floor/Cargo.toml (+2)
-1.85  dependency clap 4.6.10 and 13 more            Cargo.lock
+1.85  dependency clap 4.6.10 and 14 more            Cargo.lock
 1.83  dependency icu_collections 2.1.1 and 10 more  Cargo.lock
 
-... 33 more (use --top to show more)
+... 34 more (use --top to show more)
 skipped: 2 cfg-gated items
 ```
 
@@ -44,7 +44,9 @@ The floor is the highest version required by:
 - the edition
 - the `rust-version` of dependencies
 
-Dependency versions come from the current `Cargo.lock`. Another lockfile may give a lower floor. Without a lockfile, dependencies are not checked. Only normal and build dependencies with default features on the current platform count.
+Newer versions of dependencies often need a newer Rust. If the versions in `Cargo.lock` would raise the floor, the tool looks for older ones that `Cargo.toml` allows. It does this in a temporary directory, may use the network, and does not change your project. The report shows `Cargo.toml` for versions found this way, and `Cargo.lock` for locked versions. If the search fails, it uses the locked versions and prints a warning.
+
+The search relies on Cargo to choose versions, and Cargo may miss a combination that supports an even older Rust. The part of the floor that comes from dependencies can therefore be too high. Only normal and build dependencies with default features on the current platform count.
 
 These are not checked:
 

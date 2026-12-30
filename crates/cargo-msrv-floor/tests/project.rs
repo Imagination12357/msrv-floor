@@ -53,7 +53,9 @@ impl Fixture {
     /// Loads a project and checks that no file was created or changed.
     fn load(&self, manifest: &str) -> Project {
         let before = snapshot(self.0.path());
-        let project = load(Some(&self.path(manifest))).unwrap();
+        let mut project = load(Some(&self.path(manifest))).unwrap();
+        let edition = project.findings.iter().map(|f| &f.version).max().cloned();
+        project.add_dependencies(edition.as_ref());
         assert!(before == snapshot(self.0.path()), "files were modified");
         project
     }
@@ -173,7 +175,7 @@ fn reports_path_dependency_rust_version() {
         ],
     );
     for finding in &project.findings {
-        assert_eq!(finding.location.file, project.root.join("Cargo.lock"));
+        assert_eq!(finding.location.file, project.root.join("Cargo.toml"));
     }
     assert!(project.warnings.is_empty(), "{:?}", project.warnings);
 }
@@ -278,7 +280,7 @@ fn ignores_rust_version_of_workspace_members() {
 const DEPENDENT: &str = "edition = \"2021\"\n[dependencies]\ndep = { path = \"../dep\" }";
 
 #[test]
-fn warns_without_lockfile_and_creates_none() {
+fn reads_dependencies_without_lockfile_and_creates_none() {
     let fixture = Fixture::new(&[
         ("a/Cargo.toml", &package("a", DEPENDENT)),
         (
@@ -287,13 +289,19 @@ fn warns_without_lockfile_and_creates_none() {
         ),
     ]);
     let project = fixture.load("a/Cargo.toml");
-    assert_labels(&project, &[("edition 2021", "1.56.0")]);
-    assert_eq!(project.warnings.len(), 1);
+    assert_labels(
+        &project,
+        &[
+            ("edition 2021", "1.56.0"),
+            ("dependency dep 0.1.0", "1.70.0"),
+        ],
+    );
+    assert!(project.warnings.is_empty(), "{:?}", project.warnings);
     assert!(!fixture.path("a/Cargo.lock").exists());
 }
 
 #[test]
-fn warns_on_stale_lockfile() {
+fn ignores_stale_lockfile() {
     let fixture = Fixture::new(&[
         ("a/Cargo.toml", &package("a", "edition = \"2021\"")),
         (
@@ -304,8 +312,14 @@ fn warns_on_stale_lockfile() {
     .lock("a/Cargo.toml");
     fixture.write("a/Cargo.toml", &package("a", DEPENDENT));
     let project = fixture.load("a/Cargo.toml");
-    assert_labels(&project, &[("edition 2021", "1.56.0")]);
-    assert_eq!(project.warnings.len(), 1);
+    assert_labels(
+        &project,
+        &[
+            ("edition 2021", "1.56.0"),
+            ("dependency dep 0.1.0", "1.70.0"),
+        ],
+    );
+    assert!(project.warnings.is_empty(), "{:?}", project.warnings);
 }
 
 #[test]
