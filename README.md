@@ -18,13 +18,13 @@ Run it in a Cargo project. This is the output for this repository:
 
 ```console
 $ cargo msrv-floor --top 3
-floor: >= 1.85   (table: Rust 1.0.0)
+floor: >= 1.85   (table: Rust 1.101.0)
 
 1.85  edition 2024                                  crates/cargo-msrv-floor/Cargo.toml (+2)
 1.85  dependency clap 4.6.10 and 13 more            Cargo.lock
 1.83  dependency icu_collections 2.1.1 and 10 more  Cargo.lock
 
-... 20 more (use --top to show more)
+... 33 more (use --top to show more)
 skipped: 2 cfg-gated items
 ```
 
