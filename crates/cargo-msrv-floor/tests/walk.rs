@@ -214,3 +214,25 @@ fn removes_test_and_bench_functions() {
     assert!(source.contains("kept"), "{source}");
     assert_eq!(walk.skipped_cfg, 0);
 }
+
+#[test]
+fn records_renamed_std_crates_for_every_file() {
+    let (_dir, walk) = walk_files(&[
+        (
+            "lib.rs",
+            r#"
+            #[cfg(feature = "std")] extern crate std as core;
+            #[cfg(not(feature = "std"))] extern crate core as std;
+            extern crate alloc;
+            mod a;
+            "#,
+        ),
+        ("a.rs", ""),
+    ]);
+    // Everything in `core` is also in `std`, and was there no later, so
+    // `core as std` cannot make a `std` path need less.
+    assert_eq!(walk.files.len(), 2);
+    for file in &walk.files {
+        assert_eq!(file.renamed_crates, ["core"]);
+    }
+}

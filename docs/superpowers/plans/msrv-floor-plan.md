@@ -34,6 +34,7 @@
 
 - 파일 최상단의 `#![cfg_attr]`는 무시하고, `#![cfg]`는 그 파일을 건너뛴다.
 - glob import(`use std::sync::*`)로 들어온 이름은 판정하지 않는다.
+- crate root의 `extern crate std as core;`처럼 `std`·`core`·`alloc` 이름을 바꾸면(`cfg`가 붙어도) 그 이름의 경로를 크레이트 전체에서 판정하지 않는다. `extern crate core as std;`는 하한을 높일 수 없으므로 예외다.
 - 근거가 없으면 `floor: no requirement found`를 출력한다.
 - 샘플 검증은 `cargo check` 대신 `rustc --emit=metadata`를 쓴다.
 - `#[test]`, `#[bench]` 함수(`#[tokio::test]`처럼 경로가 `test`나 `bench`로 끝나는 속성 포함)는 제거하되 `skipped_cfg`에 넣지 않는다.

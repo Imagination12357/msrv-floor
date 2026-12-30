@@ -19,6 +19,8 @@ pub struct SourceFile {
     pub path: PathBuf,
     /// The parsed file without cfg-gated nodes and test functions.
     pub ast: syn::File,
+    /// Names among `std`, `core` and `alloc` that may refer to another crate.
+    pub renamed_crates: Vec<String>,
 }
 
 pub struct Walk {
@@ -38,6 +40,7 @@ pub fn walk(roots: &[PathBuf]) -> Walk {
         warnings: Vec::new(),
     };
     let mut seen = HashSet::new();
+    let mut renamed_crates = Vec::new();
     let mut queue: VecDeque<ModuleFile> = roots
         .iter()
         .map(|root| ModuleFile::new(root.clone(), None))
@@ -64,6 +67,10 @@ pub fn walk(roots: &[PathBuf]) -> Walk {
             continue;
         }
 
+        // Gated renames matter too: `#[cfg(..)] extern crate std as core;` in the
+        // crate root changes what `core` means in every file.
+        renamed_crates.extend(ast.items.iter().filter_map(renamed_std_crate));
+
         let mut cleaner = Cleaner {
             path: &path,
             scope,
@@ -75,9 +82,32 @@ pub fn walk(roots: &[PathBuf]) -> Walk {
         walk.skipped_cfg += cleaner.skipped_cfg;
         walk.warnings.append(&mut cleaner.warnings);
         queue.extend(cleaner.modules);
-        walk.files.push(SourceFile { path, ast });
+        walk.files.push(SourceFile {
+            path,
+            ast,
+            renamed_crates: Vec::new(),
+        });
+    }
+    for file in &mut walk.files {
+        file.renamed_crates.clone_from(&renamed_crates);
     }
     walk
+}
+
+/// Returns `core` for `extern crate std as core;`.
+fn renamed_std_crate(item: &Item) -> Option<String> {
+    let Item::ExternCrate(item) = item else {
+        return None;
+    };
+    let source = item.ident.to_string();
+    let name = item.rename.as_ref()?.1.to_string();
+    let harmless = match name.as_str() {
+        // Every item reached `std` no later than `core` and `alloc`.
+        "std" => matches!(source.as_str(), "std" | "core" | "alloc"),
+        "core" | "alloc" => source == name,
+        _ => true,
+    };
+    (!harmless).then_some(name)
 }
 
 struct ModuleFile {

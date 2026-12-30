@@ -21,6 +21,7 @@ fn scan_with(table: &str, source: &str) -> Vec<Finding> {
     let file = SourceFile {
         path: PathBuf::from("lib.rs"),
         ast: syn::parse_file(source).unwrap(),
+        renamed_crates: Vec::new(),
     };
     scan(&file, &Table::parse(table).unwrap())
 }
@@ -269,4 +270,18 @@ fn ignores_conflicting_and_cyclic_imports() {
 #[test]
 fn ignores_attributes() {
     assert_apis("#[core::error::x] fn f() {}", &[]);
+}
+
+#[test]
+fn ignores_renamed_std_crate() {
+    let file = SourceFile {
+        path: PathBuf::from("lib.rs"),
+        ast: syn::parse_file(
+            "type A = (core::error::Error, ::core::error::Error, std::sync::LazyLock);",
+        )
+        .unwrap(),
+        renamed_crates: vec!["core".to_string()],
+    };
+    let findings = scan(&file, &Table::parse(APIS).unwrap());
+    assert_eq!(summary(&findings), [(LAZY, Version::new(1, 80, 0), 1)]);
 }

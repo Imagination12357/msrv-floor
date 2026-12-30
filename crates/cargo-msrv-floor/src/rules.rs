@@ -95,7 +95,7 @@ impl Scanner<'_> {
     fn resolve(&self, path: &NamePath, depth: usize, fuel: usize) -> Option<Vec<String>> {
         let (first, rest) = path.names.split_first()?;
         let mut names = if path.absolute {
-            is_std_crate(first).then(|| vec![first.clone()])?
+            self.is_std_crate(first).then(|| vec![first.clone()])?
         } else {
             self.resolve_name(first, depth, fuel)?
         };
@@ -130,7 +130,16 @@ impl Scanner<'_> {
         // Crates often have their own `alloc` module, but hardly ever their own
         // `std` or `core` behind a glob.
         let hidden = passed_glob && name == "alloc";
-        (is_std_crate(name) && !hidden).then(|| vec![name.to_string()])
+        (self.is_std_crate(name) && !hidden).then(|| vec![name.to_string()])
+    }
+
+    fn is_std_crate(&self, name: &str) -> bool {
+        matches!(name, "std" | "core" | "alloc")
+            && !self
+                .file
+                .renamed_crates
+                .iter()
+                .any(|renamed| renamed == name)
     }
 
     fn with_scope(&mut self, scope: Scope, visit: impl FnOnce(&mut Self)) {
@@ -285,10 +294,6 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
 
 /// Limits import chains, which can be cyclic in code that does not compile.
 const MAX_IMPORT_CHAIN: usize = 16;
-
-fn is_std_crate(name: &str) -> bool {
-    matches!(name, "std" | "core" | "alloc")
-}
 
 struct NamePath {
     /// Whether the path starts with `::`.
