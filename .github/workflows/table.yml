@@ -117,6 +117,12 @@ jobs:
           # because someone may have added commits.
           if [ -z "$(git ls-remote --heads origin "refs/heads/table-$RUST")" ]; then
             git push origin "table-$RUST"
+          else
+            git fetch --depth 1 origin "refs/heads/table-$RUST"
+            if ! git diff --quiet FETCH_HEAD HEAD -- "$TABLE"; then
+              echo "::error::The branch table-$RUST has another table than this run. Open a pull request from it, or delete it and run this workflow again."
+              exit 1
+            fi
           fi
           gh pr create --base "$BASE" --head "table-$RUST" \
             --title "feat: update table to Rust $RUST" --body-file "$RUNNER_TEMP/body.md"
