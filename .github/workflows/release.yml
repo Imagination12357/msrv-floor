@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Check the tag and whether this version is published
+      - name: Check the tag, the changelog and whether this version is published
         id: check
         env:
           TAG: ${{ github.ref_name }}
@@ -40,6 +40,15 @@ jobs:
             jq -r '.packages[] | select(.name == "cargo-msrv-floor").version')
           if [ "$TAG" != "v$version" ]; then
             echo "::error::Tag $TAG does not match version $version in Cargo.toml"
+            exit 1
+          fi
+          awk -v heading="## $version" '
+            { sub(/\r$/, "") }
+            /^## / { found = $0 == heading || index($0, heading " ") == 1; next }
+            found
+          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+            echo "::error::CHANGELOG.md has no text for version $version"
             exit 1
           fi
           published=$(python3 .github/published-version.py cargo-msrv-floor "$version")
@@ -65,7 +74,7 @@ jobs:
           if grep -Fxq -- "$TAG" <<< "$releases"; then
             echo "Release $TAG already exists"
           else
-            gh release create "$TAG" --verify-tag --generate-notes
+            gh release create "$TAG" --verify-tag --notes-file "$RUNNER_TEMP/notes.md"
           fi
 
   table:
