@@ -8,13 +8,13 @@ Find a lower bound on your Rust project's MSRV without compiling it.
 cargo install cargo-msrv-floor
 ```
 
-The table of Rust versions is built into the program. To get the newest table, install the tool again:
+The table of Rust versions is built into the program. With Cargo 1.99 or older, install the tool again to get the newest table:
 
 ```sh
 cargo install --force cargo-msrv-floor
 ```
 
-Do not add `--locked`, or you get the table from when this version of the tool was released.
+Do not add `--locked`, or you get the table from when this version of the tool was released. Cargo 1.100 and newer always use that table, so there you get a newer one only with a new version of the tool.
 
 ## Usage
 
