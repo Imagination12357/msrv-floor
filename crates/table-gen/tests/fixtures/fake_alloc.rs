@@ -8,6 +8,6 @@ pub mod vec {
     #[stable(feature = "rust1", since = "1.0.0")]
     pub struct Vec;
 
-    #[stable(feature = "rust1", since = "1.0.0")]
+    #[stable(feature = "inner_lock", since = "1.6.0")]
     pub use fake_core::sync::Lock as InnerLock;
 }

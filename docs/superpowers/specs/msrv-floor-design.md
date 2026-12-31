@@ -43,6 +43,7 @@ Rust 프로젝트의 MSRV **하한**을 컴파일 없이 빠르게 추린다. �
 - 도구는 `msrv-floor-table = "0.1"`에 의존한다. 표는 빌드할 때 바이너리에 들어간다.
 - 표 형식은 `0.1.x` 안에서 항목 추가만 허용한다. 호환이 깨지면 `0.2.0`으로 올린다.
 - 도구는 모르는 항목을 무시한다.
+- 결과에 나올 수 없는 항목은 표에 넣지 않는다. 1.0.0부터 있던 API와 상위 경로보다 새롭지 않은 API가 그렇다.
 - 이미 설치한 사용자는 `cargo install --force`를 해야 새 표를 받는다. `--locked` 설치는 잠긴 표를 쓴다.
 
 ## 5. 판정 규칙
@@ -52,7 +53,7 @@ Rust 프로젝트의 MSRV **하한**을 컴파일 없이 빠르게 추린다. �
 | 근거 | 방법 |
 |---|---|
 | 문법 기능 | 도구에 작성한 감지 규칙 + 표의 버전 |
-| `std`·`core`·`alloc` API | 명시된 경로와 `use`로 확인되는 경로만. `Type::function` 같은 연관 함수와 상수, 1.0.0부터 있던 API는 제외 |
+| `std`·`core`·`alloc` API | 명시된 경로와 `use`로 확인되는 경로만. `Type::function` 같은 연관 함수와 상수, `core::arch::x86_64::_mm_add_ps` 같은 CPU 전용 항목, 1.0.0부터 있던 API는 제외 |
 | `edition` | `Cargo.toml` (workspace 상속 포함) |
 | 의존성 `rust-version` | `Cargo.lock`의 버전을 `cargo metadata`로 읽는다. `--relax-deps`를 주면 더 오래된 버전으로 낮춰 본다 |
 

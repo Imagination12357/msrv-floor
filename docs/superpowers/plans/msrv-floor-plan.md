@@ -288,6 +288,9 @@ fn cli_exits_nonzero_for_missing_manifest()
 - inherent 연관 함수와 연관 상수는 넣지 않는다. 옛 버전에서는 같은 경로가 확장 trait의 항목일 수 있다. 실제로 `zerocopy` 0.8.64는 `NonNull::slice_from_raw_parts`를 자체 trait으로 제공해서, 선언한 1.56보다 높은 1.70이 나왔다. enum variant는 넣는다.
 - `prelude::v1` 안의 항목은 넣지 않는다. 현재 소스에는 새로 바뀐 import의 `since`만 있어서, 1.0부터 있던 `Clone` 등이 1.38로 나온다. 모듈 경로는 넣는다.
 - `stable`이 아니거나 해석하지 못한 항목은 뺀다. 같은 경로에 버전이 여럿이면 가장 **낮은** 값을 쓴다.
+- 경로를 모두 모은 뒤 필요 없는 항목을 뺀다. 남은 항목의 버전은 바꾸지 않는다.
+  - 1.0.0 항목과, 상위 경로 중 하나보다 새롭지 않은 항목. 가장 높은 버전의 첫 경로만 보고하므로 결과가 바뀌지 않는다.
+  - `core::arch::x86_64::_mm_add_ps`처럼 `arch`의 CPU별 모듈 안에 있는 항목. 표의 대부분을 차지하지만, 쓰는 코드는 거의 다 `cfg` 뒤에 있어 건너뛴다. 모듈과 `asm!` 같은 매크로는 남긴다.
 
 - [ ] **Step 1: Write failing tests** (`staged_api`를 쓰는 작은 가짜 crate에서 뽑은 JSON fixture와 `accepted.rs`)
 
@@ -300,6 +303,9 @@ fn keeps_older_version_of_moved_item()  // use since 1.7.0, item since 1.77.0 ->
 fn skips_unstable_items()
 fn output_is_sorted_and_parses_with_table()
 fn lists_new_features_without_rule()
+fn keeps_only_items_newer_than_their_parents()
+fn removes_items_of_the_first_release()
+fn removes_cpu_specific_items()
 ```
 
 - [ ] **Step 2:** `cargo test -p table-gen` → FAIL

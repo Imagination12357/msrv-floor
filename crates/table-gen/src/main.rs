@@ -50,8 +50,9 @@ fn main() -> anyhow::Result<()> {
         "no features found in {}",
         args.accepted.display()
     );
-    let library = Library::load(&args.json)?;
-    fs::write(&args.out, render(&args.rust, &features, &library.apis()))?;
+    let mut apis = Library::load(&args.json)?.apis();
+    prune(&mut apis);
+    fs::write(&args.out, render(&args.rust, &features, &apis))?;
 
     for name in features.keys() {
         if !previous.contains_key(name) && !RULES.contains(&name.as_str()) {
@@ -95,6 +96,25 @@ fn render(
         }
     }
     table
+}
+
+/// Removes the entries that no report needs. A report names the first item with
+/// the highest version on a path, so an item that is not newer than its parents
+/// never appears.
+///
+/// CPU-specific items such as `core::arch::x86_64::_mm_add_ps` are removed as
+/// well. They are most of the library, but code that uses them is nearly always
+/// behind `cfg` and skipped.
+fn prune(apis: &mut BTreeMap<String, Version>) {
+    let all = apis.clone();
+    apis.retain(|path, version| {
+        let names: Vec<&str> = path.split("::").collect();
+        let mut parents = (2..names.len()).filter_map(|end| all.get(&names[..end].join("::")));
+        let is_cpu_specific = names[1] == "arch" && names.len() > 3;
+        !is_cpu_specific
+            && *version > Version::new(1, 0, 0)
+            && parents.all(|parent| *version > *parent)
+    });
 }
 
 /// The crates of the standard library by name.
@@ -270,5 +290,72 @@ fn stable_since(item: &Item) -> Option<Version> {
     match &item.stability.as_ref()?.level {
         StabilityLevel::Stable { since } => Version::parse(since.as_ref()?).ok(),
         StabilityLevel::Unstable => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[track_caller]
+    fn assert_pruned(apis: &[(&str, &str)], expected: &[&str]) {
+        let entry = |(path, version): &(&str, &str)| {
+            let version = Version::parse(version).unwrap();
+            (path.to_string(), version)
+        };
+        let mut apis: BTreeMap<_, _> = apis.iter().map(entry).collect();
+        prune(&mut apis);
+        assert_eq!(apis.keys().collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn keeps_only_items_newer_than_their_parents() {
+        assert_pruned(
+            &[
+                ("std::a", "1.30.0"),
+                ("std::a::Newer", "1.40.0"),
+                ("std::a::Newer::Between", "1.35.0"),
+                ("std::a::Older", "1.20.0"),
+                ("std::a::Older::Between", "1.25.0"),
+                ("std::a::Older::Newest", "1.50.0"),
+                ("std::a::Same", "1.30.0"),
+                // Not a child of `std::a`.
+                ("std::ab", "1.10.0"),
+            ],
+            &[
+                "std::a",
+                "std::a::Newer",
+                "std::a::Older::Newest",
+                "std::ab",
+            ],
+        );
+    }
+
+    #[test]
+    fn removes_items_of_the_first_release() {
+        assert_pruned(
+            &[("std::vec", "1.0.0"), ("std::vec::Splice", "1.21.0")],
+            &["std::vec::Splice"],
+        );
+    }
+
+    #[test]
+    fn removes_cpu_specific_items() {
+        assert_pruned(
+            &[
+                ("core::arch", "1.27.0"),
+                ("core::arch::aarch64", "1.59.0"),
+                ("core::arch::aarch64::vadd_s8", "1.60.0"),
+                ("core::arch::asm", "1.59.0"),
+                ("std::arch::x86_64::_mm512_abs_epi32", "1.89.0"),
+                ("std::other::arch::New", "1.89.0"),
+            ],
+            &[
+                "core::arch",
+                "core::arch::aarch64",
+                "core::arch::asm",
+                "std::other::arch::New",
+            ],
+        );
     }
 }

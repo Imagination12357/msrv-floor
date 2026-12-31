@@ -25,7 +25,7 @@ floor: >= 1.85   (table: Rust 1.101.0)
 1.83  dependency icu_collections 2.1.1 (from cargo_metadata) and 10 more  Cargo.lock
 
 ... 26 more (use --top to show more)
-skipped: 2 cfg-gated items
+skipped: 3 cfg-gated items
 ```
 
 `(+2)` means two more places with the same requirement. `(from cargo_metadata)` means that the direct dependency `cargo_metadata` needs this one. Options:
@@ -82,6 +82,7 @@ This does not change your project, but it takes longer and may use the network. 
 These are not checked:
 
 - method calls and associated functions, such as `Duration::from_mins`
+- CPU-specific functions, such as `core::arch::x86_64::_mm_add_ps`
 - code inside macro calls
 - code behind `cfg` or attributes of the `rustversion` crate, which is counted as skipped
 - tests, examples and benchmarks

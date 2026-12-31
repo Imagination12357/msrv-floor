@@ -77,22 +77,13 @@ fn extracts_stable_items_and_variants() {
     assert_eq!(
         apis(&table(), "fake_core::"),
         [
-            "Kind 1.0.0",
             "Kind::New 1.83.0",
-            "Kind::Old 1.0.0",
-            "cycle 1.0.0",
             "cycle::again 1.2.0",
             "fake_macro 1.42.0",
-            "globbed 1.0.0",
             "globbed::from_glob 1.30.0",
             "globbed::from_private 1.31.0",
-            "moved 1.0.0",
             "moved::Moved 1.77.0",
-            "prelude 1.0.0",
             "prelude::rust_2021 1.55.0",
-            "prelude::rust_2021::Lock 1.38.0",
-            "prelude::v1 1.0.0",
-            "sync 1.0.0",
             "sync::Lock 1.5.0",
         ]
     );
@@ -103,16 +94,11 @@ fn follows_cross_crate_reexports_and_globs() {
     let table = table();
     assert_eq!(apis(&table, "fake_std::sync"), [" 1.4.0", "::Lock 1.5.0",]);
     // `fake_std` -> `fake_alloc` -> `fake_core`
-    assert_eq!(
-        apis(&table, "fake_std::vec"),
-        [" 1.0.0", "::InnerLock 1.0.0", "::Vec 1.0.0",]
-    );
+    assert_eq!(apis(&table, "fake_std::vec"), ["::InnerLock 1.6.0"]);
     assert_eq!(
         apis(&table, "fake_std::globs"),
         [
-            " 1.0.0",
             "::New 1.83.0",
-            "::Old 1.0.0",
             // The lowest of 1.20.0 and 1.30.0.
             "::from_glob 1.20.0",
             "::from_private 1.31.0",
@@ -162,7 +148,7 @@ fn skips_associated_functions_and_constants() {
 /// they have the version of the new import.
 #[test]
 fn skips_items_of_the_first_prelude() {
-    assert_eq!(apis(&table(), "fake_core::prelude::v1"), [" 1.0.0"]);
+    assert_eq!(apis(&table(), "fake_core::prelude::v1"), [""; 0]);
 }
 
 #[test]
