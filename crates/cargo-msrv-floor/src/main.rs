@@ -1,5 +1,8 @@
+use std::io::{self, Write};
 use std::path::PathBuf;
+use std::process::ExitCode;
 
+use anyhow::Context;
 use cargo_msrv_floor::{Table, analyze};
 use clap::Parser;
 
@@ -29,18 +32,37 @@ struct Args {
     top: usize,
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() -> ExitCode {
     let Cargo::MsrvFloor(args) = Cargo::parse();
+    run(&args).unwrap_or_else(|error| {
+        eprintln!("error: {error:#}");
+        // 1 is for a failed check. Clap also uses 2 for wrong arguments.
+        ExitCode::from(2)
+    })
+}
+
+fn run(args: &Args) -> anyhow::Result<ExitCode> {
     let table = Table::parse(msrv_floor_table::TABLE)?;
     let analysis = analyze(args.manifest_path.as_deref(), args.relax_deps, &table)?;
     for warning in &analysis.warnings {
         eprintln!("warning: {warning}");
     }
-    print!(
-        "{}",
-        report::render(&analysis, &table.rust, args.top, args.relax_deps)
-    );
-    Ok(())
+    print(&report::render(
+        &analysis,
+        &table.rust,
+        args.top,
+        args.relax_deps,
+    ))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Writes to stdout. Unlike `print!`, does not panic if the pipe is closed.
+fn print(text: &str) -> anyhow::Result<()> {
+    let mut stdout = io::stdout().lock();
+    stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+        .context("could not write the output")
 }
 
 #[cfg(test)]

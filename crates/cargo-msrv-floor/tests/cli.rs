@@ -1,18 +1,19 @@
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use cargo_msrv_floor::{Table, analyze};
 use tempfile::TempDir;
 
 /// Runs the tool like Cargo does for `cargo msrv-floor`.
+fn command(dir: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-msrv-floor"));
+    command.arg("msrv-floor").args(args).current_dir(dir);
+    command
+}
+
 fn run(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_cargo-msrv-floor"))
-        .arg("msrv-floor")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap()
+    command(dir, args).output().unwrap()
 }
 
 fn project(edition: &str, lib: &str) -> TempDir {
@@ -26,6 +27,10 @@ fn project(edition: &str, lib: &str) -> TempDir {
 
 fn stdout(output: &Output) -> &str {
     std::str::from_utf8(&output.stdout).unwrap()
+}
+
+fn stderr(output: &Output) -> &str {
+    std::str::from_utf8(&output.stderr).unwrap()
 }
 
 #[test]
@@ -85,13 +90,35 @@ fn cli_succeeds_without_requirement() {
 }
 
 #[test]
-fn cli_exits_nonzero_for_missing_manifest() {
+fn cli_exits_with_2_for_missing_manifest() {
     let dir = tempfile::tempdir().unwrap();
     let manifest = dir.path().join("Cargo.toml");
     let output = run(dir.path(), &["--manifest-path", manifest.to_str().unwrap()]);
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    assert!(!output.stderr.is_empty());
+    assert!(stderr(&output).starts_with("error: "), "{output:?}");
+}
+
+#[test]
+fn cli_exits_with_2_for_unknown_option() {
+    let output = run(Path::new("."), &["--nope"]);
+    assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn cli_exits_with_2_for_closed_pipe() {
+    let dir = project("2021", "");
+    let mut child = command(dir.path(), &[])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = stderr(&output);
+    assert!(stderr.contains("could not write"), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
 }
 
 #[test]
