@@ -83,13 +83,23 @@ pub struct Analysis {
     pub warnings: Vec<String>,
 }
 
+/// Which dependency versions count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dependencies {
+    /// Leave them out.
+    Ignored,
+    /// Use the versions in `Cargo.lock`.
+    Locked,
+    /// Look for older versions than those in `Cargo.lock`.
+    Relaxed,
+}
+
 /// Analyzes the project of `manifest_path`, or of the current directory.
 ///
-/// With `relax_deps`, looks for older dependency versions than those in the lock
-/// file. Problems with single files or with dependencies become warnings.
+/// Problems with single files or with dependencies become warnings.
 pub fn analyze(
     manifest_path: Option<&Path>,
-    relax_deps: bool,
+    dependencies: Dependencies,
     table: &Table,
 ) -> anyhow::Result<Analysis> {
     let mut project = project::load(manifest_path)?;
@@ -97,8 +107,10 @@ pub fn analyze(
     for file in &walk.files {
         project.findings.extend(rules::scan(file, table));
     }
-    let floor = project::highest(&project.findings).cloned();
-    project.add_dependencies(floor.as_ref(), relax_deps);
+    if dependencies != Dependencies::Ignored {
+        let floor = project::highest(&project.findings).cloned();
+        project.add_dependencies(floor.as_ref(), dependencies == Dependencies::Relaxed);
+    }
     let mut analysis = Analysis {
         root: project.root,
         findings: project.findings,

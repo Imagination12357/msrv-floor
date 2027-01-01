@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::Context;
-use cargo_msrv_floor::{Table, analyze};
+use cargo_msrv_floor::{Dependencies, Table, analyze};
 use clap::Parser;
 
 mod report;
@@ -27,9 +27,23 @@ struct Args {
     #[arg(long)]
     relax_deps: bool,
 
+    /// Ignore dependencies and check only the code and edition
+    #[arg(long, conflicts_with = "relax_deps")]
+    no_deps: bool,
+
     /// Number of requirements to show
     #[arg(long, value_name = "N", default_value_t = 10)]
     top: usize,
+}
+
+impl Args {
+    fn dependencies(&self) -> Dependencies {
+        match (self.no_deps, self.relax_deps) {
+            (true, _) => Dependencies::Ignored,
+            (false, true) => Dependencies::Relaxed,
+            (false, false) => Dependencies::Locked,
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -43,7 +57,7 @@ fn main() -> ExitCode {
 
 fn run(args: &Args) -> anyhow::Result<ExitCode> {
     let table = Table::parse(msrv_floor_table::TABLE)?;
-    let analysis = analyze(args.manifest_path.as_deref(), args.relax_deps, &table)?;
+    let analysis = analyze(args.manifest_path.as_deref(), args.dependencies(), &table)?;
     for warning in &analysis.warnings {
         eprintln!("warning: {warning}");
     }

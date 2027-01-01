@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-use cargo_msrv_floor::{Table, analyze};
+use cargo_msrv_floor::{Dependencies, Table, analyze};
 use tempfile::TempDir;
 
 /// Runs the tool like Cargo does for `cargo msrv-floor`.
@@ -47,7 +47,12 @@ fn analyzes_sources_and_metadata() {
         "#,
     )
     .unwrap();
-    let analysis = analyze(Some(&dir.path().join("Cargo.toml")), false, &table).unwrap();
+    let analysis = analyze(
+        Some(&dir.path().join("Cargo.toml")),
+        Dependencies::Locked,
+        &table,
+    )
+    .unwrap();
     let mut labels: Vec<_> = analysis.findings.iter().map(|f| f.label.as_str()).collect();
     labels.sort();
     assert_eq!(labels, ["edition 2021", "std::sync::LazyLock"]);
@@ -127,4 +132,60 @@ fn cli_help_starts_with_project_description() {
     let output = run(Path::new("."), &["--help"]);
     assert!(output.status.success());
     assert_eq!(stdout(&output).lines().next(), Some(description));
+}
+
+/// A project with a dependency that needs 1.70, without a lockfile.
+fn project_with_dependency() -> TempDir {
+    let dir = project("2021", "");
+    let write = |path: &str, content: &str| {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"a\"\nedition = \"2021\"\n[dependencies]\ndep = { path = \"dep\" }",
+    );
+    write(
+        "dep/Cargo.toml",
+        "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nrust-version = \"1.70\"\n[workspace]",
+    );
+    write("dep/src/lib.rs", "");
+    dir
+}
+
+fn lock(dir: &Path) {
+    let status = Command::new(env!("CARGO"))
+        .args(["generate-lockfile", "--offline", "--quiet"])
+        .current_dir(dir)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn cli_ignores_dependencies_with_no_deps() {
+    let dir = project_with_dependency();
+    let output = run(dir.path(), &["--no-deps"]);
+    assert!(stdout(&output).starts_with("floor: >= 1.56 "), "{output:?}");
+    assert_eq!(stderr(&output), "");
+
+    lock(dir.path());
+    let with = run(dir.path(), &[]);
+    assert!(stdout(&with).starts_with("floor: >= 1.70 "), "{with:?}");
+    let without = run(dir.path(), &["--no-deps"]);
+    assert!(
+        stdout(&without).starts_with("floor: >= 1.56 "),
+        "{without:?}"
+    );
+}
+
+#[test]
+fn cli_rejects_no_deps_with_relax_deps() {
+    let output = run(Path::new("."), &["--no-deps", "--relax-deps"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("cannot be used with"),
+        "{output:?}"
+    );
 }
