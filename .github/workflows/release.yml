@@ -74,7 +74,8 @@ jobs:
           if grep -Fxq -- "$TAG" <<< "$releases"; then
             echo "Release $TAG already exists"
           else
-            gh release create "$TAG" --verify-tag --notes-file "$RUNNER_TEMP/notes.md"
+            gh release create "$TAG" --verify-tag --title "$TAG" \
+              --notes-file "$RUNNER_TEMP/notes.md"
           fi
 
   table:
