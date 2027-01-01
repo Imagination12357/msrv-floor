@@ -37,12 +37,52 @@ skipped: 3 cfg-gated items
 Options:
 
 - `--manifest-path <PATH>`: the `Cargo.toml` of the project. By default, the tool looks in the current directory and its parents.
-- `--relax-deps`: look for older dependency versions than those in `Cargo.lock`. See below.
+- `--relax-deps`: look for older dependency versions than those in `Cargo.lock`. See [below](#dependencies).
+- `--no-deps`: ignore dependencies and check only the code and edition.
 - `--top <N>`: the number of requirements to show. The default is 10.
+- `--check`: fail if the declared `rust-version` is below the floor. See [below](#checking-rust-version-in-ci).
+- `--output-format <FORMAT>`, or `--format`: `human` is the default. `minimal` prints only the floor, such as `1.80.0`, or `1.0.0` if there is no requirement.
+
+Exit codes:
+
+- `0`: success
+- `1`: `--check` found a `rust-version` below the floor
+- `2`: an error, such as a wrong option or a project that cannot be read
+
+Warnings and errors go to stderr.
+
+### Checking `rust-version` in CI
+
+`--check` finds a `rust-version` that is too low, without compiling. For axum-core 0.4.5, it exits with 1 and prints:
+
+```console
+$ cargo msrv-floor --check --no-deps
+axum-core: rust-version 1.57 is below the floor 1.65
+
+1.65  let-else  src/extract/request_parts.rs:96
+```
+
+In a workspace without a root package, each member is compared with its own floor, and members without a `rust-version` are skipped.
+
+Dependencies count too. In a library, newer versions in `Cargo.lock` can make the check fail although older ones would work. Then add `--relax-deps` or `--no-deps`.
+
+A passing check does not prove that the `rust-version` is correct, because the floor can be too low.
+
+### Finding the exact version
+
+[cargo-msrv](https://github.com/foresterre/cargo-msrv) compiles the project to find the exact version. If the project compiles with the floor, that is already the answer. Otherwise, the search can start there:
+
+```sh
+v=$(cargo msrv-floor --format minimal)
+cargo msrv verify --rust-version "$v" -- cargo check --ignore-rust-version ||
+  cargo msrv find --min "$v" -- cargo check --ignore-rust-version
+```
+
+Without `--ignore-rust-version`, Cargo refuses to use a Rust version below the declared `rust-version`.
 
 ## What the floor means
 
-The project needs at least this Rust version, and possibly a newer one. For the exact version, use [cargo-msrv](https://github.com/foresterre/cargo-msrv), which compiles the project.
+The project needs at least this Rust version, and possibly a newer one. For the exact version, use [cargo-msrv](#finding-the-exact-version), which compiles the project.
 
 The floor is the highest version required by:
 
