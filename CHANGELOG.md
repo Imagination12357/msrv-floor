@@ -15,6 +15,8 @@ New options:
 - `--no-deps` ignores dependencies.
 - `--output-format minimal`, or `--format minimal`, prints only the floor, for use in scripts.
 
+The library also has `project::members`, which lists the packages with their `rust-version`.
+
 Fixed:
 
 - A closed pipe, as in `cargo msrv-floor | head -1`, no longer causes a panic.

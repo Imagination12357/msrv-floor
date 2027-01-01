@@ -28,8 +28,8 @@ floor: >= 1.85   (table: Rust 1.101.0)
 1.85  dependency clap 4.6.10 and 14 more                                  Cargo.lock
 1.83  dependency icu_collections 2.1.1 (from cargo_metadata) and 10 more  Cargo.lock
 
-... 26 more (use --top to show more)
-skipped: 3 cfg-gated items
+... 27 more (use --top to show more)
+skipped: 4 cfg-gated items
 ```
 
 `(+2)` means that two more places have the same requirement. `(from cargo_metadata)` means that the direct dependency `cargo_metadata` needs this one.
@@ -62,7 +62,7 @@ axum-core: rust-version 1.57 is below the floor 1.65
 1.65  let-else  src/extract/request_parts.rs:96
 ```
 
-In a workspace without a root package, each member is compared with its own floor, and members without a `rust-version` are skipped.
+In a workspace without a root package, each member is compared with its own floor, and members without a `rust-version` are skipped. If no package declares one, that is an error.
 
 Dependencies count too. In a library, newer versions in `Cargo.lock` can make the check fail although older ones would work. Then add `--relax-deps` or `--no-deps`.
 
@@ -79,6 +79,11 @@ cargo msrv verify --rust-version "$v" -- cargo check --ignore-rust-version ||
 ```
 
 Without `--ignore-rust-version`, Cargo refuses to use a Rust version below the declared `rust-version`.
+
+Old versions of Cargo can fail for reasons that have nothing to do with your code. Then the result is too high:
+
+- Cargo older than 1.78 cannot read a `Cargo.lock` with `version = 4`. Add `--ignore-lockfile` before `--` in both commands. Cargo then chooses the dependency versions again.
+- Cargo older than 1.56 does not know `--ignore-rust-version`. If the floor is lower and you declare no `rust-version`, leave out `-- cargo check --ignore-rust-version`.
 
 ## What the floor means
 
