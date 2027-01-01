@@ -2,6 +2,25 @@
 
 <!-- The section of a version becomes the text of its GitHub release. -->
 
+## 0.2.0 (2027-01-01)
+
+Breaking changes:
+
+- Errors, such as a project that cannot be read, now exit with 2 instead of 1. 1 means that `--check` failed.
+- In the library, `analyze` takes a `Dependencies` value instead of `relax_deps: bool`.
+
+New options:
+
+- `--check` fails if the declared `rust-version` is below the floor, for use in CI.
+- `--no-deps` ignores dependencies.
+- `--output-format minimal`, or `--format minimal`, prints only the floor, for use in scripts.
+
+The library also has `project::members`, which lists the packages with their `rust-version`.
+
+Fixed:
+
+- A closed pipe, as in `cargo msrv-floor | head -1`, no longer causes a panic.
+
 ## 0.1.1 (2027-01-01)
 
 Fixed:

@@ -1,6 +1,6 @@
 [package]
 name = "cargo-msrv-floor"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Find a lower bound on your Rust project's MSRV without compiling it."

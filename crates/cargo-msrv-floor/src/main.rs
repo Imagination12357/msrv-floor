@@ -1,8 +1,13 @@
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::collections::BTreeSet;
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
 
-use cargo_msrv_floor::{Analysis, Finding, Table, Version, analyze};
+use anyhow::{Context, bail};
+use cargo_msrv_floor::{Dependencies, Table, analyze, project};
 use clap::Parser;
+
+mod report;
 
 // Cargo runs `cargo msrv-floor` as `cargo-msrv-floor msrv-floor`.
 #[derive(Parser)]
@@ -23,362 +28,129 @@ struct Args {
     #[arg(long)]
     relax_deps: bool,
 
+    /// Ignore dependencies and check only the code and edition
+    #[arg(long, conflicts_with = "relax_deps")]
+    no_deps: bool,
+
     /// Number of requirements to show
     #[arg(long, value_name = "N", default_value_t = 10)]
     top: usize,
+
+    /// Output format
+    #[arg(
+        long,
+        visible_alias = "format",
+        value_name = "FORMAT",
+        value_enum,
+        default_value_t = OutputFormat::Human
+    )]
+    output_format: OutputFormat,
+
+    /// Fail if the declared rust-version is below the floor
+    #[arg(long, conflicts_with = "output_format")]
+    check: bool,
 }
 
-fn main() -> anyhow::Result<()> {
-    let Cargo::MsrvFloor(args) = Cargo::parse();
-    let table = Table::parse(msrv_floor_table::TABLE)?;
-    let analysis = analyze(args.manifest_path.as_deref(), args.relax_deps, &table)?;
-    for warning in &analysis.warnings {
-        eprintln!("warning: {warning}");
-    }
-    print!(
-        "{}",
-        render(&analysis, &table.rust, args.top, args.relax_deps)
-    );
-    Ok(())
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum OutputFormat {
+    /// The floor and the requirements behind it
+    Human,
+    /// Only the floor, such as 1.80.0
+    Minimal,
 }
 
-/// Formats the floor and the `top` highest requirements. `relax_deps` tells
-/// whether older dependency versions have been tried.
-fn render(analysis: &Analysis, table_rust: &Version, top: usize, relax_deps: bool) -> String {
-    let rows = rows(analysis);
-    let mut sections = vec![match rows.first() {
-        Some(row) => format!(
-            "floor: >= {}   (table: Rust {table_rust})",
-            short(row.version)
-        ),
-        None => "floor: no requirement found".to_string(),
-    }];
-    if let Some(note) = dependency_note(&rows, relax_deps) {
-        sections[0] += &note;
-    }
-
-    let shown = &rows[..top.min(rows.len())];
-    if !shown.is_empty() {
-        let width = |text: fn(&Row) -> usize| shown.iter().map(text).max().unwrap_or(0);
-        let version_width = width(|row| short(row.version).len());
-        let label_width = width(|row| row.label.len());
-        let lines: Vec<String> = shown
-            .iter()
-            .map(|row| {
-                let extra = match row.count {
-                    1 => String::new(),
-                    count => format!(" (+{})", count - 1),
-                };
-                format!(
-                    "{:version_width$}  {:label_width$}  {}{extra}",
-                    short(row.version),
-                    row.label,
-                    location(&row.first),
-                )
-            })
-            .collect();
-        sections.push(lines.join("\n"));
-    }
-
-    let mut notes = Vec::new();
-    if rows.len() > shown.len() {
-        let hidden = rows.len() - shown.len();
-        notes.push(format!("... {hidden} more (use --top to show more)"));
-    }
-    match analysis.skipped_cfg {
-        0 => {}
-        1 => notes.push("skipped: 1 cfg-gated item".to_string()),
-        count => notes.push(format!("skipped: {count} cfg-gated items")),
-    }
-    if !notes.is_empty() {
-        sections.push(notes.join("\n"));
-    }
-    sections.join("\n\n") + "\n"
-}
-
-/// Explains a floor that only the dependencies need. It is less certain than
-/// other evidence, because the project may work with other versions of them.
-fn dependency_note(rows: &[Row], relax_deps: bool) -> Option<String> {
-    // At the same version, dependencies come after the other evidence.
-    let highest = rows.first().filter(|row| is_dependency(row))?;
-    let locked = highest.first.0.ends_with("Cargo.lock");
-
-    let mut note = "\nset by dependencies".to_string();
-    if locked {
-        note += " in Cargo.lock";
-    }
-    if let Some(code) = rows.iter().find(|row| !is_dependency(row)) {
-        note += &format!("; your code needs >= {}", short(code.version));
-    }
-    if !locked {
-        note += "\nthis is an estimate: other dependency versions may need less";
-    } else if !relax_deps {
-        note += "\ntry --relax-deps to look for older dependency versions";
-    }
-    Some(note)
-}
-
-/// All findings with the same label, or all dependencies with the same version.
-#[derive(Clone)]
-struct Row<'a> {
-    version: &'a Version,
-    label: String,
-    /// The first file and line.
-    first: (String, Option<u32>),
-    count: usize,
-}
-
-/// Groups the findings, highest version first. Within a version, dependencies
-/// come last and share one row, so that they do not hide the other evidence.
-fn rows(analysis: &Analysis) -> Vec<Row<'_>> {
-    let mut groups: HashMap<&str, Row> = HashMap::new();
-    for Finding {
-        version,
-        label,
-        location,
-    } in &analysis.findings
-    {
-        let first = (display_path(&location.file, &analysis.root), location.line);
-        groups
-            .entry(label)
-            .and_modify(|row| {
-                row.version = row.version.max(version);
-                row.count += 1;
-                if first < row.first {
-                    row.first.clone_from(&first);
-                }
-            })
-            .or_insert(Row {
-                version,
-                label: label.clone(),
-                first,
-                count: 1,
-            });
-    }
-    let mut rows: Vec<Row> = groups.into_values().collect();
-    rows.sort_by(|a, b| {
-        let key = |row: &Row| (is_dependency(row), row.label.clone());
-        b.version.cmp(a.version).then_with(|| key(a).cmp(&key(b)))
-    });
-
-    let mut grouped = Vec::new();
-    for rows in rows.chunk_by(|a, b| a.version == b.version && is_dependency(a) && is_dependency(b))
-    {
-        let mut row = rows[0].clone();
-        if rows.len() > 1 {
-            row.label += &format!(" and {} more", rows.len() - 1);
+impl Args {
+    fn dependencies(&self) -> Dependencies {
+        match (self.no_deps, self.relax_deps) {
+            (true, _) => Dependencies::Ignored,
+            (false, true) => Dependencies::Relaxed,
+            (false, false) => Dependencies::Locked,
         }
-        grouped.push(row);
-    }
-    grouped
-}
-
-fn is_dependency(row: &Row) -> bool {
-    row.label.starts_with("dependency ")
-}
-
-/// Returns the path relative to `root` with `/` separators, or the full path if
-/// the file is somewhere else.
-fn display_path(file: &Path, root: &Path) -> String {
-    match file.strip_prefix(root) {
-        Ok(relative) => relative
-            .iter()
-            .map(|part| part.to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/"),
-        Err(_) => file.display().to_string(),
     }
 }
 
-fn location((file, line): &(String, Option<u32>)) -> String {
-    match line {
-        Some(line) => format!("{file}:{line}"),
-        None => file.clone(),
-    }
+fn main() -> ExitCode {
+    let Cargo::MsrvFloor(args) = Cargo::parse();
+    run(&args).unwrap_or_else(|error| {
+        log(&format!("error: {error:#}"));
+        // 1 is for a failed check. Clap also uses 2 for wrong arguments.
+        ExitCode::from(2)
+    })
 }
 
-/// Formats 1.80.0 as `1.80`.
-fn short(version: &Version) -> String {
-    match version.patch {
-        0 => format!("{}.{}", version.major, version.minor),
-        _ => version.to_string(),
+fn run(args: &Args) -> anyhow::Result<ExitCode> {
+    let table = Table::parse(msrv_floor_table::TABLE)?;
+    if args.check {
+        return check(args, &table);
     }
+    let analysis = analyze(args.manifest_path.as_deref(), args.dependencies(), &table)?;
+    for warning in &analysis.warnings {
+        log(&format!("warning: {warning}"));
+    }
+    let text = match args.output_format {
+        OutputFormat::Human => report::render(&analysis, &table.rust, args.top, args.relax_deps),
+        OutputFormat::Minimal => {
+            if report::is_estimate(&analysis) {
+                log(&format!("warning: {}", report::ESTIMATE));
+            }
+            report::minimal(&analysis)
+        }
+    };
+    print(&text)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Compares the declared version of every package with its own floor.
+fn check(args: &Args, table: &Table) -> anyhow::Result<ExitCode> {
+    let members = project::members(args.manifest_path.as_deref())?;
+    if members.iter().all(|member| member.rust_version.is_none()) {
+        bail!("no package declares a rust-version");
+    }
+    let mut warnings = BTreeSet::new();
+    let mut results = Vec::new();
+    let mut passed = true;
+    for member in members {
+        let name = &member.name;
+        let Some(declared) = &member.rust_version else {
+            results.push(format!("{name}: skipped (no rust-version)\n"));
+            continue;
+        };
+        let analysis = analyze(Some(&member.manifest), args.dependencies(), table)?;
+        for warning in &analysis.warnings {
+            // Members often have the same problem, such as a missing lockfile.
+            if warnings.insert(warning.clone()) {
+                log(&format!("warning: {warning}"));
+            }
+        }
+        let check = report::check(name, declared, &analysis, args.top, args.relax_deps);
+        passed &= check.passed;
+        results.push(check.text);
+    }
+    print(&report::join(&results))?;
+    Ok(match passed {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::from(1),
+    })
+}
+
+/// Writes to stdout. Unlike `print!`, does not panic if the pipe is closed.
+fn print(text: &str) -> anyhow::Result<()> {
+    let mut stdout = io::stdout().lock();
+    stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+        .context("could not write the output")
+}
+
+/// Writes a line to stderr. Unlike `eprintln!`, does not panic if it is closed,
+/// because then there is no place left to report that.
+fn log(line: &str) {
+    let _ = writeln!(io::stderr(), "{line}");
 }
 
 #[cfg(test)]
 mod tests {
-    use cargo_msrv_floor::{Finding, Location};
-
     use super::*;
-
-    fn analysis(skipped_cfg: usize, findings: &[(&str, &str, &str, Option<u32>)]) -> Analysis {
-        let root = PathBuf::from("project");
-        Analysis {
-            findings: findings
-                .iter()
-                .map(|(version, label, file, line)| Finding {
-                    version: Version::parse(version).unwrap(),
-                    label: label.to_string(),
-                    location: Location {
-                        file: root.join(file),
-                        line: *line,
-                    },
-                })
-                .collect(),
-            root,
-            skipped_cfg,
-            warnings: Vec::new(),
-        }
-    }
-
-    fn mixed() -> Analysis {
-        analysis(
-            4,
-            &[
-                ("1.65.0", "let-else", "src/b.rs", Some(9)),
-                ("1.80.0", "std::sync::LazyLock", "src/a.rs", Some(3)),
-                ("1.65.0", "let-else", "src/b.rs", Some(1)),
-                ("1.65.0", "let-else", "src/c.rs", Some(1)),
-            ],
-        )
-    }
-
-    fn table_rust() -> Version {
-        Version::new(1, 99, 0)
-    }
-
-    #[test]
-    fn renders_grouped_sorted_output() {
-        assert_eq!(
-            render(&mixed(), &table_rust(), 1, false),
-            "floor: >= 1.80   (table: Rust 1.99.0)\n\n\
-             1.80  std::sync::LazyLock  src/a.rs:3\n\n\
-             ... 1 more (use --top to show more)\n\
-             skipped: 4 cfg-gated items\n"
-        );
-    }
-
-    #[test]
-    fn renders_extra_location_count() {
-        assert_eq!(
-            render(&mixed(), &table_rust(), 2, false),
-            "floor: >= 1.80   (table: Rust 1.99.0)\n\n\
-             1.80  std::sync::LazyLock  src/a.rs:3\n\
-             1.65  let-else             src/b.rs:1 (+2)\n\n\
-             skipped: 4 cfg-gated items\n"
-        );
-    }
-
-    #[test]
-    fn renders_versions_labels_and_files_without_line() {
-        let analysis = analysis(
-            1,
-            &[
-                ("1.56.0", "edition 2021", "Cargo.toml", None),
-                ("1.100.0", "b", "src/a.rs", Some(1)),
-                ("1.71.1", "dependency x 1.0.0", "Cargo.lock", None),
-                ("1.100.0", "a", "src/a.rs", Some(10)),
-            ],
-        );
-        assert_eq!(
-            render(&analysis, &table_rust(), 10, false),
-            "floor: >= 1.100   (table: Rust 1.99.0)\n\n\
-             1.100   a                   src/a.rs:10\n\
-             1.100   b                   src/a.rs:1\n\
-             1.71.1  dependency x 1.0.0  Cargo.lock\n\
-             1.56    edition 2021        Cargo.toml\n\n\
-             skipped: 1 cfg-gated item\n"
-        );
-    }
-
-    #[test]
-    fn groups_dependencies_after_other_evidence() {
-        let lock = "Cargo.lock";
-        let analysis = analysis(
-            0,
-            &[
-                ("1.85.0", "dependency clap 4.6.10", lock, None),
-                ("1.85.0", "dependency toml 1.2.3", lock, None),
-                ("1.85.0", "dependency clap_lex 1.1.2", lock, None),
-                ("1.85.0", "edition 2024", "Cargo.toml", None),
-                ("1.70.0", "dependency a 0.1.0", lock, None),
-                ("1.65.0", "let-else", "src/a.rs", Some(1)),
-                ("1.60.0", "dependency b 0.1.0", lock, None),
-                ("1.60.0", "dependency c 0.1.0", lock, None),
-            ],
-        );
-        assert_eq!(
-            render(&analysis, &table_rust(), 3, false),
-            "floor: >= 1.85   (table: Rust 1.99.0)\n\n\
-             1.85  edition 2024                       Cargo.toml\n\
-             1.85  dependency clap 4.6.10 and 2 more  Cargo.lock\n\
-             1.70  dependency a 0.1.0                 Cargo.lock\n\n\
-             ... 2 more (use --top to show more)\n"
-        );
-    }
-
-    #[test]
-    fn renders_only_the_floor_for_top_zero() {
-        assert_eq!(
-            render(&mixed(), &table_rust(), 0, false),
-            "floor: >= 1.80   (table: Rust 1.99.0)\n\n\
-             ... 2 more (use --top to show more)\n\
-             skipped: 4 cfg-gated items\n"
-        );
-    }
-
-    #[test]
-    fn explains_floor_set_by_dependencies() {
-        let note = |file: &str, code: &[(&str, &str, &str, Option<u32>)], relax: bool| {
-            let mut findings = vec![("1.70.0", "dependency a 1.0.0", file, None)];
-            findings.extend_from_slice(code);
-            let output = render(&analysis(0, &findings), &table_rust(), 0, relax);
-            let (first, _) = output.split_once("\n\n").unwrap();
-            let (_, note) = first.split_once('\n').unwrap_or_default();
-            note.to_string()
-        };
-        let older = [("1.65.0", "let-else", "src/a.rs", Some(1))];
-        let same = [("1.70.0", "x", "src/a.rs", Some(1))];
-        let hint = "\ntry --relax-deps to look for older dependency versions";
-        let locked = "set by dependencies in Cargo.lock; your code needs >= 1.65";
-        assert_eq!(note("Cargo.lock", &older, false), format!("{locked}{hint}"));
-        // Relaxing was not possible.
-        assert_eq!(note("Cargo.lock", &older, true), locked);
-        assert_eq!(
-            note("Cargo.lock", &[], false),
-            format!("set by dependencies in Cargo.lock{hint}")
-        );
-        assert_eq!(
-            note("Cargo.toml", &older, true),
-            "set by dependencies; your code needs >= 1.65\n\
-             this is an estimate: other dependency versions may need less"
-        );
-        assert_eq!(note("Cargo.lock", &same, false), "");
-    }
-
-    #[test]
-    fn renders_no_requirement() {
-        assert_eq!(
-            render(&analysis(0, &[]), &table_rust(), 10, false),
-            "floor: no requirement found\n"
-        );
-        assert_eq!(
-            render(&analysis(2, &[]), &table_rust(), 10, false),
-            "floor: no requirement found\n\nskipped: 2 cfg-gated items\n"
-        );
-    }
-
-    #[test]
-    fn keeps_full_path_outside_root() {
-        let mut analysis = analysis(0, &[("1.65.0", "let-else", "src/a.rs", Some(1))]);
-        let file = PathBuf::from("other").join("src").join("a.rs");
-        analysis.findings[0].location.file.clone_from(&file);
-        let output = render(&analysis, &table_rust(), 10, false);
-        assert!(
-            output.ends_with(&format!("  {}:1\n", file.display())),
-            "{output}"
-        );
-    }
 
     #[test]
     fn cli_defaults_top_to_ten() {
