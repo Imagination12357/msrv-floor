@@ -5,6 +5,8 @@ use std::path::Path;
 
 use cargo_msrv_floor::{Analysis, Finding, Version};
 
+pub const ESTIMATE: &str = "this is an estimate: other dependency versions may need less";
+
 /// Formats the floor and the `top` highest requirements. `relax_deps` tells
 /// whether older dependency versions have been tried.
 pub fn render(analysis: &Analysis, table_rust: &Version, top: usize, relax_deps: bool) -> String {
@@ -59,12 +61,29 @@ pub fn render(analysis: &Analysis, table_rust: &Version, top: usize, relax_deps:
     sections.join("\n\n") + "\n"
 }
 
+/// Formats only the floor. Without a requirement, every version may work.
+pub fn minimal(analysis: &Analysis) -> String {
+    let floor = analysis.findings.iter().map(|finding| &finding.version);
+    match floor.max() {
+        Some(version) => format!("{version}\n"),
+        None => "1.0.0\n".to_string(),
+    }
+}
+
+/// Returns whether only relaxed dependencies need the floor. Other versions of
+/// them may need less.
+pub fn is_estimate(analysis: &Analysis) -> bool {
+    rows(analysis)
+        .first()
+        .is_some_and(|row| is_dependency(row) && !is_locked(row))
+}
+
 /// Explains a floor that only the dependencies need. It is less certain than
 /// other evidence, because the project may work with other versions of them.
 fn dependency_note(rows: &[Row], relax_deps: bool) -> Option<String> {
     // At the same version, dependencies come after the other evidence.
     let highest = rows.first().filter(|row| is_dependency(row))?;
-    let locked = highest.first.0.ends_with("Cargo.lock");
+    let locked = is_locked(highest);
 
     let mut note = "\nset by dependencies".to_string();
     if locked {
@@ -74,7 +93,7 @@ fn dependency_note(rows: &[Row], relax_deps: bool) -> Option<String> {
         note += &format!("; your code needs >= {}", short(code.version));
     }
     if !locked {
-        note += "\nthis is an estimate: other dependency versions may need less";
+        note += &format!("\n{ESTIMATE}");
     } else if !relax_deps {
         note += "\ntry --relax-deps to look for older dependency versions";
     }
@@ -138,6 +157,11 @@ fn rows(analysis: &Analysis) -> Vec<Row<'_>> {
 
 fn is_dependency(row: &Row) -> bool {
     row.label.starts_with("dependency ")
+}
+
+/// Returns whether the version of a dependency comes from the lock file.
+fn is_locked(row: &Row) -> bool {
+    row.first.0.ends_with("Cargo.lock")
 }
 
 /// Returns the path relative to `root` with `/` separators, or the full path if
@@ -343,5 +367,30 @@ mod tests {
             output.ends_with(&format!("  {}:1\n", file.display())),
             "{output}"
         );
+    }
+
+    #[test]
+    fn minimal_prints_three_components() {
+        assert_eq!(minimal(&mixed()), "1.80.0\n");
+        let patch = analysis(0, &[("1.71.1", "x", "src/a.rs", Some(1))]);
+        assert_eq!(minimal(&patch), "1.71.1\n");
+    }
+
+    #[test]
+    fn minimal_prints_1_0_0_without_requirement() {
+        assert_eq!(minimal(&analysis(0, &[])), "1.0.0\n");
+    }
+
+    #[test]
+    fn only_relaxed_dependencies_are_an_estimate() {
+        let dependency = |file| ("1.70.0", "dependency a 1.0.0", file, None);
+        let code = ("1.70.0", "x", "src/a.rs", Some(1));
+        assert!(is_estimate(&analysis(0, &[dependency("Cargo.toml")])));
+        assert!(!is_estimate(&analysis(0, &[dependency("Cargo.lock")])));
+        assert!(!is_estimate(&analysis(
+            0,
+            &[dependency("Cargo.toml"), code]
+        )));
+        assert!(!is_estimate(&analysis(0, &[])));
     }
 }

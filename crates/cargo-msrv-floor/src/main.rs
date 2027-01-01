@@ -34,6 +34,24 @@ struct Args {
     /// Number of requirements to show
     #[arg(long, value_name = "N", default_value_t = 10)]
     top: usize,
+
+    /// Output format
+    #[arg(
+        long,
+        visible_alias = "format",
+        value_name = "FORMAT",
+        value_enum,
+        default_value_t = OutputFormat::Human
+    )]
+    output_format: OutputFormat,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum OutputFormat {
+    /// The floor and the requirements behind it
+    Human,
+    /// Only the floor, such as 1.80.0
+    Minimal,
 }
 
 impl Args {
@@ -61,12 +79,16 @@ fn run(args: &Args) -> anyhow::Result<ExitCode> {
     for warning in &analysis.warnings {
         eprintln!("warning: {warning}");
     }
-    print(&report::render(
-        &analysis,
-        &table.rust,
-        args.top,
-        args.relax_deps,
-    ))?;
+    let text = match args.output_format {
+        OutputFormat::Human => report::render(&analysis, &table.rust, args.top, args.relax_deps),
+        OutputFormat::Minimal => {
+            if report::is_estimate(&analysis) {
+                eprintln!("warning: {}", report::ESTIMATE);
+            }
+            report::minimal(&analysis)
+        }
+    };
+    print(&text)?;
     Ok(ExitCode::SUCCESS)
 }
 

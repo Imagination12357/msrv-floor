@@ -189,3 +189,15 @@ fn cli_rejects_no_deps_with_relax_deps() {
         "{output:?}"
     );
 }
+
+#[test]
+fn cli_prints_only_the_floor() {
+    let dir = project_with_dependency();
+    for option in ["--output-format", "--format"] {
+        let output = run(dir.path(), &[option, "minimal"]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(stdout(&output), "1.56.0\n");
+        // The lockfile is missing.
+        assert!(stderr(&output).starts_with("warning: "), "{output:?}");
+    }
+}
