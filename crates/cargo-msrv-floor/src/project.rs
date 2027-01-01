@@ -30,9 +30,46 @@ pub struct Project {
     package: Option<PathBuf>,
 }
 
-/// Loads the package of `manifest_path`, or every member if it is a virtual
+/// A package of the project and the Rust version that it claims to support.
+pub struct Member {
+    pub name: String,
+    pub manifest: PathBuf,
+    pub rust_version: Option<Version>,
+}
+
+/// Lists the package of `manifest_path`, or every member if it is a virtual
 /// workspace. Without a path, the manifest is searched like Cargo does.
+pub fn members(manifest_path: Option<&Path>) -> anyhow::Result<Vec<Member>> {
+    let (metadata, own) = read_workspace(manifest_path)?;
+    let packages = selected_packages(&metadata, own.as_deref());
+    Ok(packages
+        .iter()
+        .map(|package| Member {
+            name: package.name.to_string(),
+            manifest: package.manifest_path.clone().into(),
+            rust_version: package.rust_version.clone(),
+        })
+        .collect())
+}
+
+/// Loads the same packages as [`members`].
 pub fn load(manifest_path: Option<&Path>) -> anyhow::Result<Project> {
+    let (metadata, package) = read_workspace(manifest_path)?;
+    let packages = selected_packages(&metadata, package.as_deref());
+
+    Ok(Project {
+        root: metadata.workspace_root.clone().into(),
+        packages: packages.iter().map(|p| source_package(p)).collect(),
+        findings: packages.iter().filter_map(|p| edition_floor(p)).collect(),
+        warnings: Vec::new(),
+        package,
+        metadata,
+    })
+}
+
+/// Reads the workspace without dependencies, and returns the manifest of the
+/// package of `manifest_path` unless it is a virtual workspace.
+fn read_workspace(manifest_path: Option<&Path>) -> anyhow::Result<(Metadata, Option<PathBuf>)> {
     let manifest = match manifest_path {
         Some(path) => path.to_path_buf(),
         None => find_manifest()?,
@@ -43,24 +80,19 @@ pub fn load(manifest_path: Option<&Path>) -> anyhow::Result<Project> {
         .exec()?;
 
     let canonical = fs::canonicalize(&manifest)?;
-    let members = metadata.workspace_packages();
-    let own = members
+    let own = metadata
+        .workspace_packages()
         .iter()
         .find(|p| fs::canonicalize(&p.manifest_path).is_ok_and(|path| path == canonical))
-        .copied();
-    let packages = match own {
-        Some(package) => vec![package],
-        None => members,
-    };
+        .map(|package| package.manifest_path.clone().into());
+    Ok((metadata, own))
+}
 
-    Ok(Project {
-        root: metadata.workspace_root.clone().into(),
-        packages: packages.iter().map(|p| source_package(p)).collect(),
-        findings: packages.iter().filter_map(|p| edition_floor(p)).collect(),
-        warnings: Vec::new(),
-        package: own.map(|package| package.manifest_path.clone().into()),
-        metadata,
-    })
+/// Returns the package with the manifest `own`, or every member without one.
+fn selected_packages<'a>(metadata: &'a Metadata, own: Option<&Path>) -> Vec<&'a Package> {
+    let mut packages = metadata.workspace_packages();
+    packages.retain(|package| own.is_none_or(|own| own == package.manifest_path.as_std_path()));
+    packages
 }
 
 impl Project {
@@ -105,13 +137,8 @@ impl Project {
     }
 
     fn has_dependencies(&self) -> bool {
-        self.metadata
-            .workspace_packages()
+        selected_packages(&self.metadata, self.package.as_deref())
             .iter()
-            .filter(|p| {
-                let manifest = p.manifest_path.as_std_path();
-                self.package.as_ref().is_none_or(|own| own == manifest)
-            })
             .flat_map(|p| &p.dependencies)
             .any(|dependency| dependency.kind != DependencyKind::Development)
     }

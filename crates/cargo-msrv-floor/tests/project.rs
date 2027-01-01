@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use cargo_msrv_floor::Version;
-use cargo_msrv_floor::project::{Project, load};
+use cargo_msrv_floor::project::{Project, load, members};
 use tempfile::TempDir;
 
 /// Projects that only use path dependencies, so that nothing is downloaded.
@@ -530,4 +530,34 @@ fn ignores_default_members_for_a_single_package() {
 fn errors_on_missing_manifest() {
     let fixture = Fixture::new(&[]);
     assert!(load(Some(&fixture.path("Cargo.toml"))).is_err());
+}
+
+#[test]
+fn lists_members_with_their_rust_version() {
+    let fixture = Fixture::new(&[
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"a\", \"b\", \"c\"]\nresolver = \"2\"\n\
+             [workspace.package]\nrust-version = \"1.70\"",
+        ),
+        ("a/Cargo.toml", &package("a", "rust-version = \"1.60\"")),
+        (
+            "b/Cargo.toml",
+            &package("b", "rust-version.workspace = true"),
+        ),
+        ("c/Cargo.toml", &package("c", "")),
+    ]);
+    let list = |manifest: &str| -> Vec<(String, Option<Version>)> {
+        let members = members(Some(&fixture.path(manifest))).unwrap();
+        let mut list: Vec<_> = members
+            .into_iter()
+            .map(|member| (member.name, member.rust_version))
+            .collect();
+        list.sort();
+        list
+    };
+    let a = ("a".to_string(), Some(Version::new(1, 60, 0)));
+    let b = ("b".to_string(), Some(Version::new(1, 70, 0)));
+    assert_eq!(list("Cargo.toml"), [a.clone(), b, ("c".to_string(), None)]);
+    assert_eq!(list("a/Cargo.toml"), [a]);
 }

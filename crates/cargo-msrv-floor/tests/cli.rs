@@ -201,3 +201,91 @@ fn cli_prints_only_the_floor() {
         assert!(stderr(&output).starts_with("warning: "), "{output:?}");
     }
 }
+
+const LET_ELSE: &str = "pub fn f(x: Option<u8>) { let Some(_) = x else { return }; }";
+
+/// Writes a virtual workspace. Each member has a name, more lines for its
+/// manifest, and the source of its library.
+fn workspace(members: &[(&str, &str, &str)]) -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let names: Vec<&str> = members.iter().map(|(name, ..)| *name).collect();
+    let root = format!("[workspace]\nresolver = \"2\"\nmembers = {names:?}");
+    fs::write(dir.path().join("Cargo.toml"), root).unwrap();
+    for (name, rest, lib) in members {
+        let member = dir.path().join(name);
+        fs::create_dir_all(member.join("src")).unwrap();
+        let manifest = format!("[package]\nname = \"{name}\"\nedition = \"2021\"\n{rest}");
+        fs::write(member.join("Cargo.toml"), manifest).unwrap();
+        fs::write(member.join("src/lib.rs"), lib).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn cli_check_sets_the_exit_code() {
+    for (declared, code) in [("1.65", 0), ("1.60", 1)] {
+        let rest = format!("rust-version = \"{declared}\"");
+        let dir = workspace(&[("a", &rest, LET_ELSE)]);
+        let output = run(&dir.path().join("a"), &["--check"]);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        assert!(stdout(&output).starts_with("a: "), "{output:?}");
+        assert_eq!(stderr(&output), "");
+    }
+}
+
+#[test]
+fn cli_check_compares_every_member_with_its_own_floor() {
+    let check = |b: &str| {
+        let b = format!("rust-version = \"{b}\"");
+        let dir = workspace(&[
+            ("a", "rust-version = \"1.60\"", ""),
+            ("b", &b, LET_ELSE),
+            ("c", "", LET_ELSE),
+        ]);
+        let output = run(dir.path(), &["--check"]);
+        (output.status.code(), stdout(&output).to_string())
+    };
+    assert_eq!(
+        check("1.60"),
+        (
+            Some(1),
+            "a: ok (rust-version 1.60, floor 1.56)\n\n\
+             b: rust-version 1.60 is below the floor 1.65\n\n\
+             1.65  let-else  b/src/lib.rs:1\n\n\
+             c: skipped (no rust-version)\n"
+                .to_string()
+        )
+    );
+    assert_eq!(check("1.65").0, Some(0));
+}
+
+#[test]
+fn cli_check_needs_a_rust_version() {
+    let output = run(project("2021", "").path(), &["--check"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        stderr(&output),
+        "error: no package declares a rust-version\n"
+    );
+}
+
+#[test]
+fn cli_check_prints_a_warning_once() {
+    let rest = "rust-version = \"1.60\"\n[dependencies]\nserde = \"1\"";
+    let dir = workspace(&[("a", rest, ""), ("b", rest, "")]);
+    let output = run(dir.path(), &["--check"]);
+    assert!(output.status.success(), "{output:?}");
+    // The lockfile is missing.
+    assert_eq!(stderr(&output).matches("warning: ").count(), 1);
+}
+
+#[test]
+fn cli_rejects_check_with_output_format() {
+    let output = run(Path::new("."), &["--check", "--format", "minimal"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("cannot be used with"),
+        "{output:?}"
+    );
+}

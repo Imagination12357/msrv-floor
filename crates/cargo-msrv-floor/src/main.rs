@@ -1,9 +1,10 @@
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anyhow::Context;
-use cargo_msrv_floor::{Dependencies, Table, analyze};
+use anyhow::{Context, bail};
+use cargo_msrv_floor::{Dependencies, Table, analyze, project};
 use clap::Parser;
 
 mod report;
@@ -44,6 +45,10 @@ struct Args {
         default_value_t = OutputFormat::Human
     )]
     output_format: OutputFormat,
+
+    /// Fail if the declared rust-version is below the floor
+    #[arg(long, conflicts_with = "output_format")]
+    check: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -75,6 +80,9 @@ fn main() -> ExitCode {
 
 fn run(args: &Args) -> anyhow::Result<ExitCode> {
     let table = Table::parse(msrv_floor_table::TABLE)?;
+    if args.check {
+        return check(args, &table);
+    }
     let analysis = analyze(args.manifest_path.as_deref(), args.dependencies(), &table)?;
     for warning in &analysis.warnings {
         eprintln!("warning: {warning}");
@@ -90,6 +98,39 @@ fn run(args: &Args) -> anyhow::Result<ExitCode> {
     };
     print(&text)?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Compares the declared version of every package with its own floor.
+fn check(args: &Args, table: &Table) -> anyhow::Result<ExitCode> {
+    let members = project::members(args.manifest_path.as_deref())?;
+    if members.iter().all(|member| member.rust_version.is_none()) {
+        bail!("no package declares a rust-version");
+    }
+    let mut warnings = BTreeSet::new();
+    let mut results = Vec::new();
+    let mut passed = true;
+    for member in members {
+        let name = &member.name;
+        let Some(declared) = &member.rust_version else {
+            results.push(format!("{name}: skipped (no rust-version)\n"));
+            continue;
+        };
+        let analysis = analyze(Some(&member.manifest), args.dependencies(), table)?;
+        for warning in &analysis.warnings {
+            // Members often have the same problem, such as a missing lockfile.
+            if warnings.insert(warning.clone()) {
+                eprintln!("warning: {warning}");
+            }
+        }
+        let check = report::check(name, declared, &analysis, args.top, args.relax_deps);
+        passed &= check.passed;
+        results.push(check.text);
+    }
+    print(&report::join(&results))?;
+    Ok(match passed {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::from(1),
+    })
 }
 
 /// Writes to stdout. Unlike `print!`, does not panic if the pipe is closed.

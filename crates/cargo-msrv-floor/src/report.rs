@@ -24,32 +24,11 @@ pub fn render(analysis: &Analysis, table_rust: &Version, top: usize, relax_deps:
 
     let shown = &rows[..top.min(rows.len())];
     if !shown.is_empty() {
-        let width = |text: fn(&Row) -> usize| shown.iter().map(text).max().unwrap_or(0);
-        let version_width = width(|row| short(row.version).len());
-        let label_width = width(|row| row.label.len());
-        let lines: Vec<String> = shown
-            .iter()
-            .map(|row| {
-                let extra = match row.count {
-                    1 => String::new(),
-                    count => format!(" (+{})", count - 1),
-                };
-                format!(
-                    "{:version_width$}  {:label_width$}  {}{extra}",
-                    short(row.version),
-                    row.label,
-                    location(&row.first),
-                )
-            })
-            .collect();
-        sections.push(lines.join("\n"));
+        sections.push(table(shown));
     }
 
     let mut notes = Vec::new();
-    if rows.len() > shown.len() {
-        let hidden = rows.len() - shown.len();
-        notes.push(format!("... {hidden} more (use --top to show more)"));
-    }
+    notes.extend(hidden_note(rows.len() - shown.len()));
     match analysis.skipped_cfg {
         0 => {}
         1 => notes.push("skipped: 1 cfg-gated item".to_string()),
@@ -59,6 +38,67 @@ pub fn render(analysis: &Analysis, table_rust: &Version, top: usize, relax_deps:
         sections.push(notes.join("\n"));
     }
     sections.join("\n\n") + "\n"
+}
+
+/// The result of comparing a declared `rust-version` with the floor.
+pub struct Check {
+    pub text: String,
+    pub passed: bool,
+}
+
+/// Compares the `declared` version of the package `name` with the floor. If it is
+/// too low, shows the `top` highest requirements above it.
+pub fn check(
+    name: &str,
+    declared: &Version,
+    analysis: &Analysis,
+    top: usize,
+    relax_deps: bool,
+) -> Check {
+    let rows = rows(analysis);
+    let declared_text = short(declared);
+    let Some(highest) = rows.first() else {
+        return Check {
+            text: format!("{name}: ok (rust-version {declared_text}, no requirement found)\n"),
+            passed: true,
+        };
+    };
+    let floor = short(highest.version);
+    if highest.version <= declared {
+        return Check {
+            text: format!("{name}: ok (rust-version {declared_text}, floor {floor})\n"),
+            passed: true,
+        };
+    }
+
+    let note = dependency_note(&rows, relax_deps).unwrap_or_default();
+    let mut sections = vec![format!(
+        "{name}: rust-version {declared_text} is below the floor {floor}{note}"
+    )];
+    // The highest version comes first.
+    let newer = rows.partition_point(|row| row.version > declared);
+    let shown = top.min(newer);
+    if shown > 0 {
+        sections.push(table(&rows[..shown]));
+    }
+    sections.extend(hidden_note(newer - shown));
+    Check {
+        text: sections.join("\n\n") + "\n",
+        passed: false,
+    }
+}
+
+/// Joins the results of several packages, with empty lines around long ones.
+pub fn join(results: &[String]) -> String {
+    let is_long = |result: &str| result.lines().count() > 1;
+    let mut text = String::new();
+    for (index, result) in results.iter().enumerate() {
+        if index > 0 && (is_long(result) || is_long(&results[index - 1])) {
+            text.push('\n');
+        }
+        text += result;
+    }
+    text
 }
 
 /// Formats only the floor. Without a requirement, every version may work.
@@ -76,6 +116,33 @@ pub fn is_estimate(analysis: &Analysis) -> bool {
     rows(analysis)
         .first()
         .is_some_and(|row| is_dependency(row) && !is_locked(row))
+}
+
+/// Aligns the rows in columns.
+fn table(shown: &[Row]) -> String {
+    let width = |text: fn(&Row) -> usize| shown.iter().map(text).max().unwrap_or(0);
+    let version_width = width(|row| short(row.version).len());
+    let label_width = width(|row| row.label.len());
+    let lines: Vec<String> = shown
+        .iter()
+        .map(|row| {
+            let extra = match row.count {
+                1 => String::new(),
+                count => format!(" (+{})", count - 1),
+            };
+            format!(
+                "{:version_width$}  {:label_width$}  {}{extra}",
+                short(row.version),
+                row.label,
+                location(&row.first),
+            )
+        })
+        .collect();
+    lines.join("\n")
+}
+
+fn hidden_note(hidden: usize) -> Option<String> {
+    (hidden > 0).then(|| format!("... {hidden} more (use --top to show more)"))
 }
 
 /// Explains a floor that only the dependencies need. It is less certain than
@@ -392,5 +459,74 @@ mod tests {
             &[dependency("Cargo.toml"), code]
         )));
         assert!(!is_estimate(&analysis(0, &[])));
+    }
+
+    fn check_mixed(declared: &str) -> Check {
+        let findings = [
+            ("1.80.0", "std::sync::LazyLock", "src/a.rs", Some(3)),
+            ("1.65.0", "let-else", "src/b.rs", Some(1)),
+            ("1.56.0", "edition 2021", "Cargo.toml", None),
+        ];
+        let declared = Version::parse(declared).unwrap();
+        check("a", &declared, &analysis(2, &findings), 10, false)
+    }
+
+    #[test]
+    fn check_passes_at_the_same_version() {
+        let check = check_mixed("1.80.0");
+        assert!(check.passed);
+        assert_eq!(check.text, "a: ok (rust-version 1.80, floor 1.80)\n");
+    }
+
+    #[test]
+    fn check_passes_without_requirement() {
+        let check = check("a", &Version::new(1, 65, 0), &analysis(1, &[]), 10, false);
+        assert!(check.passed);
+        assert_eq!(
+            check.text,
+            "a: ok (rust-version 1.65, no requirement found)\n"
+        );
+    }
+
+    #[test]
+    fn check_shows_only_newer_requirements() {
+        let newest = check_mixed("1.65.0");
+        assert!(!newest.passed);
+        assert_eq!(
+            newest.text,
+            "a: rust-version 1.65 is below the floor 1.80\n\n\
+             1.80  std::sync::LazyLock  src/a.rs:3\n"
+        );
+        let declared = Version::new(1, 50, 0);
+        let limited = check("a", &declared, &mixed(), 1, false);
+        assert_eq!(
+            limited.text,
+            "a: rust-version 1.50 is below the floor 1.80\n\n\
+             1.80  std::sync::LazyLock  src/a.rs:3\n\n\
+             ... 1 more (use --top to show more)\n"
+        );
+    }
+
+    #[test]
+    fn check_explains_floor_set_by_dependencies() {
+        let findings = [
+            ("1.70.0", "dependency a 1.0.0", "Cargo.lock", None),
+            ("1.56.0", "edition 2021", "Cargo.toml", None),
+        ];
+        let declared = Version::new(1, 60, 0);
+        let check = check("a", &declared, &analysis(0, &findings), 10, false);
+        assert_eq!(
+            check.text,
+            "a: rust-version 1.60 is below the floor 1.70\n\
+             set by dependencies in Cargo.lock; your code needs >= 1.56\n\
+             try --relax-deps to look for older dependency versions\n\n\
+             1.70  dependency a 1.0.0  Cargo.lock\n"
+        );
+    }
+
+    #[test]
+    fn join_separates_only_long_results() {
+        let texts = ["a\n", "b\n", "c\n\nd\n", "e\n"].map(String::from);
+        assert_eq!(join(&texts), "a\nb\n\nc\n\nd\n\ne\n");
     }
 }
