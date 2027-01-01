@@ -31,6 +31,7 @@ pub struct Project {
 }
 
 /// A package of the project and the Rust version that it claims to support.
+#[derive(Debug)]
 pub struct Member {
     pub name: String,
     pub manifest: PathBuf,

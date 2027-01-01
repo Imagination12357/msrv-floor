@@ -127,6 +127,21 @@ fn cli_exits_with_2_for_closed_pipe() {
 }
 
 #[test]
+fn cli_does_not_panic_without_stderr() {
+    // The lockfile is missing, which gives a warning.
+    let dir = project_with_dependency();
+    for (args, code) in [(&[][..], 0), (&["--check"], 2)] {
+        let mut child = command(dir.path(), args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(child.stderr.take());
+        assert_eq!(child.wait().unwrap().code(), Some(code), "{args:?}");
+    }
+}
+
+#[test]
 fn cli_help_starts_with_project_description() {
     let description = env!("CARGO_PKG_DESCRIPTION");
     let output = run(Path::new("."), &["--help"]);

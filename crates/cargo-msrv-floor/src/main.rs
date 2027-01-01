@@ -72,7 +72,7 @@ impl Args {
 fn main() -> ExitCode {
     let Cargo::MsrvFloor(args) = Cargo::parse();
     run(&args).unwrap_or_else(|error| {
-        eprintln!("error: {error:#}");
+        log(&format!("error: {error:#}"));
         // 1 is for a failed check. Clap also uses 2 for wrong arguments.
         ExitCode::from(2)
     })
@@ -85,13 +85,13 @@ fn run(args: &Args) -> anyhow::Result<ExitCode> {
     }
     let analysis = analyze(args.manifest_path.as_deref(), args.dependencies(), &table)?;
     for warning in &analysis.warnings {
-        eprintln!("warning: {warning}");
+        log(&format!("warning: {warning}"));
     }
     let text = match args.output_format {
         OutputFormat::Human => report::render(&analysis, &table.rust, args.top, args.relax_deps),
         OutputFormat::Minimal => {
             if report::is_estimate(&analysis) {
-                eprintln!("warning: {}", report::ESTIMATE);
+                log(&format!("warning: {}", report::ESTIMATE));
             }
             report::minimal(&analysis)
         }
@@ -119,7 +119,7 @@ fn check(args: &Args, table: &Table) -> anyhow::Result<ExitCode> {
         for warning in &analysis.warnings {
             // Members often have the same problem, such as a missing lockfile.
             if warnings.insert(warning.clone()) {
-                eprintln!("warning: {warning}");
+                log(&format!("warning: {warning}"));
             }
         }
         let check = report::check(name, declared, &analysis, args.top, args.relax_deps);
@@ -140,6 +140,12 @@ fn print(text: &str) -> anyhow::Result<()> {
         .write_all(text.as_bytes())
         .and_then(|()| stdout.flush())
         .context("could not write the output")
+}
+
+/// Writes a line to stderr. Unlike `eprintln!`, does not panic if it is closed,
+/// because then there is no place left to report that.
+fn log(line: &str) {
+    let _ = writeln!(io::stderr(), "{line}");
 }
 
 #[cfg(test)]
