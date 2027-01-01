@@ -246,6 +246,46 @@ fn respects_native_libraries() {
     fixture.assert_rows("p", &["1.70 dependency dep 1.1.0 Cargo.toml"]);
 }
 
+/// `tests` needs a newer version of `dep` than the package itself does. `both` is
+/// also a normal dependency.
+#[test]
+fn ignores_dev_dependencies() {
+    let registry = [
+        ("dep", "1.0.0", "1.60", ""),
+        ("dep", "1.1.0", "1.90", ""),
+        (
+            "tests",
+            "1.0.0",
+            "1.90",
+            "dep = \"1.1\"\n[features]\nx = []",
+        ),
+        ("both", "1.0.0", "1.57", "[features]\nx = []"),
+    ];
+    let normal = "[dependencies]\ndep = \"1\"\nboth = \"1\"";
+    let features = "[features]\ndefault = [\"tests/x\", \"both/x\"]";
+    for (dev, workspace) in [
+        ("[dev-dependencies]\ntests = \"1\"", ""),
+        (
+            "[target.'cfg(all())'.dev-dependencies]\ntests = \"1\"\nboth = \"1\"",
+            "",
+        ),
+        (
+            "[dev-dependencies]\ntests.workspace = true",
+            "[workspace.dependencies]\ntests = \"1\"",
+        ),
+    ] {
+        let manifest = package("p", &[normal, dev, features, workspace].join("\n"));
+        let fixture = Fixture::new(&[("p/Cargo.toml", &manifest)], &registry).lock();
+        fixture.assert_rows(
+            "p",
+            &[
+                "1.60 dependency dep 1.0.0 Cargo.toml",
+                "1.57 dependency both 1.0.0 Cargo.toml",
+            ],
+        );
+    }
+}
+
 #[test]
 fn respects_version_requirements() {
     let manifest = package("p", "[dependencies]\ndep = \"1.1\"");

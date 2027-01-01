@@ -21,6 +21,12 @@ Fixed:
 
 - A closed pipe, as in `cargo msrv-floor | head -1`, no longer causes a panic.
 
+## 0.1.1 (2027-01-01)
+
+Fixed:
+
+- With `--relax-deps`, dev-dependencies could make the floor too high, because they can need newer versions of dependencies that they share with the package. For darling 0.20.11, the floor was 1.61 instead of 1.56.
+
 ## 0.1.0 (2026-12-31)
 
 Find a lower bound on your Rust project's MSRV without compiling it.

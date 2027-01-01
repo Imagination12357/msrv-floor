@@ -1,6 +1,6 @@
 //! Looks for older dependency versions that the manifests allow.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -232,9 +232,11 @@ fn dependency_tables(manifest: &mut Table) -> Vec<&mut Table> {
     tables
 }
 
-/// Removes what needs source files, and the claimed `rust-version`. A build script
-/// is only needed for `links`, which Cargo allows once per native library.
+/// Removes what needs source files, the dev-dependencies and the claimed
+/// `rust-version`. A build script is only needed for `links`, which Cargo allows
+/// once per native library.
 fn strip(manifest: &mut Table) -> anyhow::Result<()> {
+    remove_dev_dependencies(manifest);
     let package = manifest
         .get_mut("package")
         .and_then(Value::as_table_mut)
@@ -264,4 +266,39 @@ fn strip(manifest: &mut Table) -> anyhow::Result<()> {
     }
     manifest.insert("lib".to_string(), lib.into());
     Ok(())
+}
+
+/// Removes the dev-dependencies, which could need newer versions of the other
+/// dependencies than a normal build does.
+fn remove_dev_dependencies(manifest: &mut Table) {
+    let mut names = BTreeSet::new();
+    let mut remove = |table: &mut Table| {
+        for key in ["dev-dependencies", "dev_dependencies"] {
+            table.remove(key);
+        }
+        for key in ["dependencies", "build-dependencies", "build_dependencies"] {
+            let dependencies = table.get(key).and_then(Value::as_table);
+            names.extend(dependencies.into_iter().flat_map(Table::keys).cloned());
+        }
+    };
+    remove(manifest);
+    if let Some(targets) = manifest.get_mut("target").and_then(Value::as_table_mut) {
+        targets
+            .iter_mut()
+            .filter_map(|(_, target)| target.as_table_mut())
+            .for_each(remove);
+    }
+
+    // Cargo rejects `a/b` in a feature if `a` is not a dependency.
+    let Some(features) = manifest.get_mut("features").and_then(Value::as_table_mut) else {
+        return;
+    };
+    for (_, feature) in features.iter_mut() {
+        if let Some(enabled) = feature.as_array_mut() {
+            enabled.retain(|value| {
+                let dependency = value.as_str().and_then(|value| value.split_once('/'));
+                dependency.is_none_or(|(name, _)| names.contains(name.trim_end_matches('?')))
+            });
+        }
+    }
 }
