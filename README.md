@@ -14,7 +14,7 @@ The table of Rust versions is built into the program. With Cargo 1.99 or older, 
 cargo install --force cargo-msrv-floor
 ```
 
-Do not add `--locked`, or you get the table from when this version of the tool was released. Cargo 1.100 and newer always use that table, so there you get a newer one only with a new version of the tool.
+Do not add `--locked`, because that installs the table from when this version of the tool was released. Cargo 1.100 and newer always install that table, so you only get a newer one with a new version of the tool.
 
 ## Usage
 
@@ -64,13 +64,13 @@ axum-core: rust-version 1.57 is below the floor 1.65
 
 In a workspace without a root package, each member is compared with its own floor, and members without a `rust-version` are skipped. If no package declares one, that is an error.
 
-Dependencies count too. In a library, newer versions in `Cargo.lock` can make the check fail although older ones would work. Then add `--relax-deps` or `--no-deps`.
+Dependencies count too. In a library, newer versions in `Cargo.lock` can make the check fail although older ones would work. In that case, add `--relax-deps` or `--no-deps`.
 
 A passing check does not prove that the `rust-version` is correct, because the floor can be too low.
 
 ### Finding the exact version
 
-[cargo-msrv](https://github.com/foresterre/cargo-msrv) compiles the project to find the exact version. If the project compiles with the floor, that is already the answer. Otherwise, the search can start there:
+[cargo-msrv](https://github.com/foresterre/cargo-msrv) compiles the project to find the exact version. If the project compiles with the floor, the floor is the exact version. Otherwise, start the search there:
 
 ```sh
 v=$(cargo msrv-floor --format minimal)
@@ -80,14 +80,14 @@ cargo msrv verify --rust-version "$v" -- cargo check --ignore-rust-version ||
 
 Without `--ignore-rust-version`, Cargo refuses to use a Rust version below the declared `rust-version`.
 
-Old versions of Cargo can fail for reasons that have nothing to do with your code. Then the result is too high:
+Old versions of Cargo can fail for reasons unrelated to your code, and then the result is too high:
 
 - Cargo older than 1.78 cannot read a `Cargo.lock` with `version = 4`. Add `--ignore-lockfile` before `--` in both commands. Cargo then chooses the dependency versions again.
 - Cargo older than 1.56 does not know `--ignore-rust-version`. If the floor is lower and you declare no `rust-version`, leave out `-- cargo check --ignore-rust-version`.
 
 ## What the floor means
 
-The project needs at least this Rust version, and possibly a newer one. For the exact version, use [cargo-msrv](#finding-the-exact-version), which compiles the project.
+The project needs at least this Rust version, and possibly a newer one.
 
 The floor is the highest version required by:
 
