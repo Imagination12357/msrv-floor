@@ -1,9 +1,35 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use cargo_msrv_floor::Table;
 use tempfile::TempDir;
+
+/// The versions in a table.
+struct Table {
+    rust: String,
+    features: HashMap<String, String>,
+    apis: HashMap<String, String>,
+}
+
+impl Table {
+    fn parse(text: &str) -> Self {
+        let table: toml::Table = text.parse().unwrap();
+        let string = |table: &toml::Table, key: &str| table[key].as_str().unwrap().to_string();
+        let versions = |kind: &str, key: &str| {
+            let entries = table[kind].as_array().unwrap().iter();
+            entries
+                .map(|entry| entry.as_table().unwrap())
+                .map(|entry| (string(entry, key), string(entry, "version")))
+                .collect()
+        };
+        Table {
+            rust: string(&table, "rust"),
+            features: versions("feature", "name"),
+            apis: versions("api", "path"),
+        }
+    }
+}
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -39,7 +65,7 @@ fn generate(previous: Option<&str>) -> (String, String) {
 }
 
 fn table() -> Table {
-    Table::parse(&generate(None).0).unwrap()
+    Table::parse(&generate(None).0)
 }
 
 /// Lists `path version` for the APIs below `prefix`, sorted.
@@ -155,7 +181,7 @@ fn skips_items_of_the_first_prelude() {
 fn output_is_sorted_and_parses_with_table() {
     let (text, _) = generate(None);
     assert_eq!(text, generate(None).0);
-    assert_eq!(Table::parse(&text).unwrap().rust.to_string(), "1.99.1");
+    assert_eq!(Table::parse(&text).rust, "1.99.1");
     assert!(text.starts_with(
         "rust = \"1.99.1\"\n\n[[feature]]\nname = \"async_closure\"\nversion = \"1.85.0\"\n"
     ));
@@ -166,13 +192,13 @@ fn output_is_sorted_and_parses_with_table() {
 }
 
 #[test]
-fn lists_new_features_without_rule() {
+fn lists_new_features() {
     let (_, stdout) = generate(None);
-    assert_eq!(stdout, "dotdoteq_in_patterns\n");
+    assert_eq!(stdout, "async_closure\ndotdoteq_in_patterns\nlet_else\n");
     let previous = "rust = \"1.98.0\"\n\
         [[feature]]\nname = \"dotdoteq_in_patterns\"\nversion = \"1.26.0\"\n";
     let (_, stdout) = generate(Some(previous));
-    assert_eq!(stdout, "");
+    assert_eq!(stdout, "async_closure\nlet_else\n");
 }
 
 #[test]

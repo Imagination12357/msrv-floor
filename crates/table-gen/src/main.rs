@@ -1,20 +1,19 @@
 //! Generates `table.toml` from the rustdoc JSON of the standard library and the
 //! list of accepted language features.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
-use cargo_msrv_floor::rules::RULES;
-use cargo_msrv_floor::{Table, Version};
 use clap::Parser;
 use rustdoc_types::{Crate, FORMAT_VERSION, Id, Item, ItemEnum, ItemKind};
 use rustdoc_types::{StabilityLevel, Visibility};
+use semver::Version;
 use serde::Deserialize;
 
-/// Prints the new language features that have no detection rule.
+/// Prints the new language features.
 #[derive(Parser)]
 struct Args {
     /// rustdoc JSON files of core, alloc and std
@@ -37,11 +36,9 @@ struct Args {
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let previous = if args.out.exists() {
-        Table::parse(&read(&args.out)?)
-            .with_context(|| format!("invalid table {}", args.out.display()))?
-            .features
+        feature_names(&read(&args.out)?)
     } else {
-        HashMap::new()
+        HashSet::new()
     };
 
     let features = accepted_features(&read(&args.accepted)?);
@@ -55,7 +52,7 @@ fn main() -> anyhow::Result<()> {
     fs::write(&args.out, render(&args.rust, &features, &apis))?;
 
     for name in features.keys() {
-        if !previous.contains_key(name) && !RULES.contains(&name.as_str()) {
+        if !previous.contains(name) {
             println!("{name}");
         }
     }
@@ -64,6 +61,16 @@ fn main() -> anyhow::Result<()> {
 
 fn read(path: &Path) -> anyhow::Result<String> {
     fs::read_to_string(path).with_context(|| format!("could not read {}", path.display()))
+}
+
+/// Lists the language features in a table that [`render`] wrote. Only they have a
+/// `name`; an API has a `path`.
+fn feature_names(table: &str) -> HashSet<String> {
+    table
+        .lines()
+        .filter_map(|line| line.strip_prefix("name = \"")?.strip_suffix('"'))
+        .map(String::from)
+        .collect()
 }
 
 /// Reads lines such as `(accepted, let_else, "1.65.0", Some(87335)),`. Features

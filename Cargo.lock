@@ -657,12 +657,13 @@ name = "table-gen"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "cargo-msrv-floor",
  "clap",
  "rustdoc-types",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]

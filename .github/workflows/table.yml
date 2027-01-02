@@ -100,11 +100,11 @@ jobs:
             echo "Updates the table to Rust $RUST. Merging this publishes it."
             echo
             if [ -s "$RUNNER_TEMP/features" ]; then
-              echo "New language features without a detection rule:"
+              echo "New language features:"
               echo
               sed 's/.*/- `&`/' "$RUNNER_TEMP/features"
             else
-              echo "There are no new language features without a detection rule."
+              echo "There are no new language features."
             fi
           } > "$RUNNER_TEMP/body.md"
           git switch -c "table-$RUST"

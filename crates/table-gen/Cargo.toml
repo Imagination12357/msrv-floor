@@ -7,11 +7,12 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-cargo-msrv-floor = { path = "../cargo-msrv-floor" }
 clap = { version = "4", features = ["derive"] }
 rustdoc-types = "0.61"
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
 tempfile = "3"
+toml = "1"
