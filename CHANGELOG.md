@@ -2,6 +2,23 @@
 
 <!-- The section of a version becomes the text of its GitHub release. -->
 
+## 0.3.0 (2027-01-02)
+
+Breaking change:
+
+- The package no longer contains a library, only the `cargo msrv-floor` command. Use `--output-format minimal` or `--check` in other programs.
+
+Faster, with the same results:
+
+- `--check` asks Cargo about a workspace only once and analyzes up to four members at the same time. For a workspace with 20 members, it takes 1.5 seconds instead of 9.
+- Independent Cargo calls run at the same time. In the repository of this tool, `cargo msrv-floor` takes 0.28 seconds instead of 0.44. With `--relax-deps`, a small project takes 2.7 seconds instead of 3.5.
+
+Less memory:
+
+- Each source file is dropped after it has been checked. For rav1e 0.8.1, the tool needs at most 9 MB of heap memory instead of 70 MB.
+
+The README explains how to install a smaller program.
+
 ## 0.2.0 (2027-01-01)
 
 Breaking changes:
