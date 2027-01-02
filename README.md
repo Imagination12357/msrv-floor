@@ -16,7 +16,7 @@ cargo install --force cargo-msrv-floor
 
 Do not add `--locked`, because that installs the table from when this version of the tool was released. Cargo 1.100 and newer always install that table, so you only get a newer one with a new version of the tool.
 
-For a program of about half the size, change the build settings. The installation then takes longer:
+These build settings make the program about half the size, but the installation takes longer:
 
 ```sh
 cargo install --force cargo-msrv-floor --config "profile.release.lto=true" --config "profile.release.codegen-units=1" --config "profile.release.panic='abort'"
