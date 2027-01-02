@@ -340,3 +340,34 @@ fn cli_check_keeps_the_order_of_members() {
         assert!(warning.contains(file.to_str().unwrap()), "{warning}");
     }
 }
+
+#[test]
+fn cli_needs_no_rustc_without_dependencies() {
+    let plain = project("2021", "");
+    let ignored = project_with_dependency();
+    for (dir, args) in [(&plain, &[][..]), (&ignored, &["--no-deps"])] {
+        let output = command(dir.path(), args)
+            .env("RUSTC", dir.path().join("missing"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(stderr(&output), "", "{args:?}");
+    }
+}
+
+#[test]
+fn cli_reports_a_stale_lockfile_cleanly() {
+    let dir = project_with_dependency();
+    lock(dir.path());
+    let manifest = dir.path().join("dep/Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(manifest, text.replace("0.1.0", "0.2.0")).unwrap();
+    let output = run(dir.path(), &[]);
+    assert!(output.status.success(), "{output:?}");
+    let stderr = stderr(&output);
+    assert_eq!(stderr.matches("warning: ").count(), 1, "{stderr}");
+    let start = "warning: skipped dependencies, try --relax-deps: `cargo metadata` exited";
+    assert!(stderr.starts_with(start), "{stderr}");
+    assert!(stderr.contains("--locked"), "{stderr}");
+    assert!(!stderr.contains("Blocking"), "{stderr}");
+}

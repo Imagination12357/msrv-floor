@@ -1,12 +1,16 @@
 //! Reads the targets, editions and dependencies of a project through Cargo.
 
+use std::borrow::Borrow;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
 use std::fs;
+use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::thread::{self, JoinHandle};
 
 use anyhow::{Context, anyhow, bail};
 use cargo_metadata::{Dependency, DependencyKind, Edition, Metadata, MetadataCommand};
@@ -25,6 +29,7 @@ pub struct Project {
     metadata: Metadata,
     /// The manifest of the selected package, or `None` for a virtual workspace.
     package: Option<PathBuf>,
+    host_thread: Mutex<Option<JoinHandle<anyhow::Result<String>>>>,
     host: OnceLock<Result<String, String>>,
     /// The workspace with the dependencies in `Cargo.lock`.
     locked: OnceLock<Result<Metadata, String>>,
@@ -41,26 +46,21 @@ pub struct Member {
 /// In the methods, `package` is the manifest of a member, or `None` for all.
 impl Project {
     /// Reads the workspace of `manifest_path`. Without a path, the manifest is
-    /// searched like Cargo does.
-    pub fn load(manifest_path: Option<&Path>) -> anyhow::Result<Project> {
+    /// searched like Cargo does. `with_host` starts a lookup in the background
+    /// that [`Project::locked_dependencies`] needs.
+    pub fn load(manifest_path: Option<&Path>, with_host: bool) -> anyhow::Result<Project> {
         let manifest = match manifest_path {
             Some(path) => path.to_path_buf(),
             None => find_manifest()?,
         };
-        let metadata = MetadataCommand::new()
-            .manifest_path(&manifest)
-            .no_deps()
-            .exec()?;
-
-        let canonical = fs::canonicalize(&manifest)?;
-        let package = metadata
-            .workspace_packages()
-            .iter()
-            .find(|p| fs::canonicalize(&p.manifest_path).is_ok_and(|path| path == canonical))
-            .map(|package| package.manifest_path.clone().into());
+        // Without a thread, the host is looked up when it is needed.
+        let thread = with_host.then(|| thread::Builder::new().spawn(host).ok());
+        let metadata = read_workspace(&manifest)?;
+        let package = find_package(&metadata, &manifest)?;
         Ok(Project {
+            package: package.map(|package| package.manifest_path.clone().into()),
             metadata,
-            package,
+            host_thread: Mutex::new(thread.flatten()),
             host: OnceLock::new(),
             locked: OnceLock::new(),
         })
@@ -102,19 +102,17 @@ impl Project {
 
     /// Returns the requirements of the dependencies, and warnings about problems.
     ///
-    /// The versions come from the lock file. With `relax`, older ones that the
-    /// manifests allow are tried if the locked ones need more than `floor`, the
-    /// highest requirement so far.
+    /// `locked` is the result of [`Project::locked_dependencies`]. With `relax`,
+    /// older versions that the manifests allow are tried if the locked ones need
+    /// more than `floor`, the highest requirement so far.
     pub fn dependencies(
         &self,
         package: Option<&Path>,
+        locked: anyhow::Result<Vec<Finding>>,
         floor: Option<&Version>,
         relax: bool,
     ) -> (Vec<Finding>, Vec<String>) {
-        if !self.has_dependencies(package) {
-            return (Vec::new(), Vec::new());
-        }
-        let locked = match self.locked_dependencies(package) {
+        let locked = match locked {
             Ok(locked) => locked,
             Err(locked) if relax => {
                 return match self.relaxed_dependencies(package, floor, None) {
@@ -151,7 +149,7 @@ impl Project {
         packages
     }
 
-    fn has_dependencies(&self, package: Option<&Path>) -> bool {
+    pub fn has_dependencies(&self, package: Option<&Path>) -> bool {
         self.packages(package)
             .iter()
             .flat_map(|p| &p.dependencies)
@@ -164,7 +162,10 @@ impl Project {
     }
 
     fn host(&self) -> anyhow::Result<&str> {
-        let host = self.host.get_or_init(|| shared(host()));
+        let host = self.host.get_or_init(|| {
+            let thread = self.host_thread.lock().ok().and_then(|mut t| t.take());
+            shared(thread.map_or_else(host, |thread| finished(thread.join())))
+        });
         host.as_deref().map_err(|error| anyhow!("{error}"))
     }
 
@@ -176,16 +177,22 @@ impl Project {
         metadata.as_ref().map_err(|error| anyhow!("{error}"))
     }
 
-    fn locked_dependencies(&self, package: Option<&Path>) -> anyhow::Result<Vec<Finding>> {
+    /// Returns the requirements of the dependency versions in `Cargo.lock`.
+    pub fn locked_dependencies(&self, package: Option<&Path>) -> anyhow::Result<Vec<Finding>> {
         let lock = self.root().join("Cargo.lock");
         if !lock.is_file() {
             bail!("Cargo.lock not found");
         }
         let host = self.host()?;
-        let metadata = self.locked_metadata()?;
         let spec = package.and_then(|_| self.packages(package).first().map(|p| package_spec(p)));
         let manifest = self.manifest(package);
-        dependency_floors(metadata, &manifest, spec.as_deref(), host, &lock)
+        dependency_floors(
+            || self.locked_metadata(),
+            &manifest,
+            spec.as_deref(),
+            host,
+            &lock,
+        )
     }
 
     fn relaxed_dependencies(
@@ -197,14 +204,40 @@ impl Project {
         let host = self.host()?;
         let source = self.manifest(package);
         let workspace = Workspace::copy(&self.metadata, package)?;
+        // Every step has the same packages.
+        let spec = OnceCell::new();
         relax(&workspace, floor, limit, |manifest| {
-            let metadata = metadata(manifest, host)?;
-            // A virtual workspace has no root.
-            let root = metadata.resolve.as_ref().and_then(|r| r.root.as_ref());
-            let spec = root.map(|id| package_spec(&metadata[id]));
-            dependency_floors(&metadata, manifest, spec.as_deref(), host, &source)
+            if spec.get().is_none() {
+                let copy = read_workspace(manifest)?;
+                let _ = spec.set(find_package(&copy, manifest)?.map(package_spec));
+            }
+            let spec = spec.get().and_then(Option::as_deref);
+            dependency_floors(|| metadata(manifest, host), manifest, spec, host, &source)
         })
     }
+}
+
+/// Reads a workspace without dependencies.
+fn read_workspace(manifest: &Path) -> anyhow::Result<Metadata> {
+    Ok(MetadataCommand::new()
+        .manifest_path(manifest)
+        .no_deps()
+        .exec()?)
+}
+
+/// Returns the package of `manifest`, unless it is a virtual workspace.
+fn find_package<'a>(
+    metadata: &'a Metadata,
+    manifest: &Path,
+) -> anyhow::Result<Option<&'a Package>> {
+    let canonical = fs::canonicalize(manifest)?;
+    let mut packages = metadata.workspace_packages().into_iter();
+    Ok(packages.find(|p| fs::canonicalize(&p.manifest_path).is_ok_and(|path| path == canonical)))
+}
+
+/// Returns the result of a thread that was joined, or continues its panic.
+pub(crate) fn finished<T>(result: thread::Result<T>) -> T {
+    result.unwrap_or_else(|panic| resume_unwind(panic))
 }
 
 /// Makes an error that several warnings can show.
@@ -336,29 +369,59 @@ fn metadata(manifest: &Path, host: &str) -> anyhow::Result<Metadata> {
     let metadata = MetadataCommand::new()
         .manifest_path(manifest)
         .other_options(["--locked", "--filter-platform", host].map(String::from))
-        .exec()?;
+        .exec()
+        .map_err(|error| match error {
+            cargo_metadata::Error::CargoMetadata { stderr } => {
+                let stderr = without_lock_messages(&stderr);
+                cargo_metadata::Error::CargoMetadata { stderr }
+            }
+            error => error,
+        })?;
     Ok(metadata)
 }
 
+/// Removes what Cargo prints while it waits for another process, which can be one
+/// of this tool.
+pub(crate) fn without_lock_messages(stderr: &str) -> String {
+    stderr
+        .split_inclusive('\n')
+        .filter(|line| {
+            !line
+                .trim_start()
+                .starts_with("Blocking waiting for file lock")
+        })
+        .collect()
+}
+
 /// Returns the `rust-version` of every dependency that a normal build of
-/// `package`, or of the whole workspace, uses. `metadata` describes the workspace
-/// of `manifest`.
+/// `package`, or of the whole workspace, uses. `metadata` reads the workspace of
+/// `manifest` with its dependencies.
 ///
 /// Workspace members are left out: their `rust-version` is what the user
 /// claims, not evidence. The location is `source`, which determines the versions.
-fn dependency_floors(
-    metadata: &Metadata,
+fn dependency_floors<M: Borrow<Metadata>>(
+    metadata: impl FnOnce() -> anyhow::Result<M>,
     manifest: &Path,
     package: Option<&str>,
     host: &str,
     source: &Path,
 ) -> anyhow::Result<Vec<Finding>> {
+    let (metadata, tree) = thread::scope(|scope| {
+        let tree = |offline| dependency_tree(manifest, package, host, offline);
+        // Only `cargo metadata` downloads what is missing and reports problems.
+        // Without a network, two calls could take twice as long to give up.
+        let early = thread::Builder::new().spawn_scoped(scope, move || tree(true));
+        let metadata = metadata()?;
+        let early = early.ok().and_then(|thread| finished(thread.join()).ok());
+        anyhow::Ok((metadata, early.map_or_else(|| tree(false), Ok)?))
+    })?;
+    let metadata = metadata.borrow();
     let members: BTreeSet<PackageKey> = metadata
         .workspace_packages()
         .iter()
         .map(|p| (p.name.to_string(), p.version.clone()))
         .collect();
-    let used = used_packages(manifest, package, host, &members)?;
+    let used = used_packages(&tree, &members);
 
     let mut findings = Vec::new();
     for ((name, version), origins) in used {
@@ -412,8 +475,33 @@ fn package_spec(package: &Package) -> String {
     }
 }
 
-/// Lists the packages in a normal build of `package`, or of the whole workspace,
-/// for `host` with default features.
+/// Runs `cargo tree` for a normal build of `package`, or of the whole workspace,
+/// for `host` with default features. With `offline`, it fails if anything has to
+/// be downloaded.
+fn dependency_tree(
+    manifest: &Path,
+    package: Option<&str>,
+    host: &str,
+    offline: bool,
+) -> anyhow::Result<String> {
+    let mut command = cargo();
+    command
+        .args(["tree", "--locked", "--edges", "normal,build"])
+        .args(["--prefix", "depth", "--format", "{p}", "--target", host])
+        .arg("--manifest-path")
+        .arg(manifest);
+    if offline {
+        command.arg("--offline");
+    }
+    // Without either, Cargo selects the default members.
+    match package {
+        Some(package) => command.args(["--package", package]),
+        None => command.arg("--workspace"),
+    };
+    output(&mut command)
+}
+
+/// Lists the packages in the output of [`dependency_tree`].
 ///
 /// The value names the direct dependencies that need the package, and is empty
 /// if it is one itself. Direct means declared by any of the workspace `members`.
@@ -421,28 +509,14 @@ fn package_spec(package: &Package) -> String {
 /// The graph in `cargo metadata` is not enough. It also contains dependencies
 /// that only dev-dependencies or other workspace members enable.
 fn used_packages(
-    manifest: &Path,
-    package: Option<&str>,
-    host: &str,
+    tree: &str,
     members: &BTreeSet<PackageKey>,
-) -> anyhow::Result<BTreeMap<PackageKey, BTreeSet<String>>> {
-    let mut command = cargo();
-    command
-        .args(["tree", "--locked", "--edges", "normal,build"])
-        .args(["--prefix", "depth", "--format", "{p}", "--target", host])
-        .arg("--manifest-path")
-        .arg(manifest);
-    // Without either, Cargo selects the default members.
-    match package {
-        Some(package) => command.args(["--package", package]),
-        None => command.arg("--workspace"),
-    };
-
+) -> BTreeMap<PackageKey, BTreeSet<String>> {
     // Cargo lists the dependencies of a package only once, so the lines have to
     // be joined into a graph first.
     let mut graph: BTreeMap<PackageKey, BTreeSet<PackageKey>> = BTreeMap::new();
     let mut parents: Vec<PackageKey> = Vec::new();
-    for (depth, package) in output(&mut command)?.lines().filter_map(parse_tree_line) {
+    for (depth, package) in tree.lines().filter_map(parse_tree_line) {
         parents.truncate(depth);
         if let Some(parent) = parents.last() {
             let dependencies = graph.entry(parent.clone()).or_default();
@@ -476,7 +550,7 @@ fn used_packages(
             }
         }
     }
-    Ok(used)
+    used
 }
 
 /// Parses a line such as `2name v1.2.3 (source) (*)`, which starts with the depth.

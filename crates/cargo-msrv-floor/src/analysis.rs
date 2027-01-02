@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::io;
-use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -9,7 +8,7 @@ use anyhow::Context;
 use semver::Version;
 use serde::Deserialize;
 
-use crate::project::{Project, highest};
+use crate::project::{Project, finished, highest};
 use crate::{rules, walk};
 
 /// Stabilization versions of language features and standard library APIs.
@@ -107,17 +106,26 @@ pub fn analyze(
     table: &Table,
 ) -> Analysis {
     let mut findings = project.edition_floors(package);
-    let walk = walk::walk(&project.sources(package));
-    for file in &walk.files {
-        findings.extend(rules::scan(file, table));
-    }
     let mut warnings = Vec::new();
-    if dependencies != Dependencies::Ignored {
-        let relax = dependencies == Dependencies::Relaxed;
-        let (found, problems) = project.dependencies(package, highest(&findings), relax);
-        findings.extend(found);
-        warnings.extend(problems);
-    }
+    let count = dependencies != Dependencies::Ignored && project.has_dependencies(package);
+    let walk = thread::scope(|scope| {
+        // Cargo can read the lock file during the scan.
+        let read = || project.locked_dependencies(package);
+        let thread = count.then(|| thread::Builder::new().spawn_scoped(scope, read));
+        let walk = walk::walk(&project.sources(package));
+        for file in &walk.files {
+            findings.extend(rules::scan(file, table));
+        }
+        if let Some(thread) = thread {
+            let locked = thread.map_or_else(|_| read(), |thread| finished(thread.join()));
+            let relax = dependencies == Dependencies::Relaxed;
+            let floor = highest(&findings);
+            let (found, problems) = project.dependencies(package, locked, floor, relax);
+            findings.extend(found);
+            warnings.extend(problems);
+        }
+        walk
+    });
     warnings.extend(walk.warnings);
     Analysis {
         root: project.root().to_path_buf(),
@@ -162,10 +170,9 @@ pub fn analyze_members(
             })
             .collect::<io::Result<Vec<_>>>()
             .context("could not start a thread")?;
-        let results = threads.into_iter().flat_map(|thread| match thread.join() {
-            Ok(results) => results,
-            Err(panic) => resume_unwind(panic),
-        });
+        let results = threads
+            .into_iter()
+            .flat_map(|thread| finished(thread.join()));
         anyhow::Ok(results.collect::<Vec<_>>())
     })?;
     results.sort_by_key(|(index, _)| *index);

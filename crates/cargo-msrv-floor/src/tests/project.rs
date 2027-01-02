@@ -7,7 +7,7 @@ use semver::Version;
 use tempfile::TempDir;
 
 use crate::analysis::Finding;
-use crate::project::{Project, highest};
+use crate::project::{Project, highest, without_lock_messages};
 use crate::walk::SourcePackage;
 
 /// What the tool reads from a project.
@@ -73,8 +73,14 @@ impl Fixture {
         let project = self.project(manifest);
         let package = project.package();
         let mut findings = project.edition_floors(package);
-        let (found, warnings) = project.dependencies(package, highest(&findings), relax);
-        findings.extend(found);
+        let mut warnings = Vec::new();
+        if project.has_dependencies(package) {
+            let locked = project.locked_dependencies(package);
+            let floor = highest(&findings);
+            let (found, problems) = project.dependencies(package, locked, floor, relax);
+            findings.extend(found);
+            warnings.extend(problems);
+        }
         assert!(before == snapshot(self.0.path()), "files were modified");
         Loaded {
             root: project.root().to_path_buf(),
@@ -85,7 +91,7 @@ impl Fixture {
     }
 
     fn project(&self, manifest: &str) -> Project {
-        Project::load(Some(&self.path(manifest))).unwrap()
+        Project::load(Some(&self.path(manifest)), false).unwrap()
     }
 
     fn packages(&self, manifest: &str) -> Vec<SourcePackage> {
@@ -554,7 +560,7 @@ fn ignores_default_members_for_a_single_package() {
 #[test]
 fn errors_on_missing_manifest() {
     let fixture = Fixture::new(&[]);
-    assert!(Project::load(Some(&fixture.path("Cargo.toml"))).is_err());
+    assert!(Project::load(Some(&fixture.path("Cargo.toml")), true).is_err());
 }
 
 #[test]
@@ -585,4 +591,14 @@ fn lists_members_with_their_rust_version() {
     let b = ("b".to_string(), Some(Version::new(1, 70, 0)));
     assert_eq!(list("Cargo.toml"), [a.clone(), b, ("c".to_string(), None)]);
     assert_eq!(list("a/Cargo.toml"), [a]);
+}
+
+#[test]
+fn removes_lock_messages_from_errors() {
+    let stderr = "    Updating crates.io index\n    \
+        Blocking waiting for file lock on package cache\nerror: a\n  b\n";
+    assert_eq!(
+        without_lock_messages(stderr),
+        "    Updating crates.io index\nerror: a\n  b\n"
+    );
 }
