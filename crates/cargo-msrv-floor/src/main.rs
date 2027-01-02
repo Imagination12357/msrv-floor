@@ -1,12 +1,13 @@
 use std::collections::BTreeSet;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, bail};
 use clap::Parser;
 
-use crate::analysis::{Dependencies, Table, analyze};
+use crate::analysis::{Dependencies, Table, analyze, analyze_members};
+use crate::project::Project;
 
 mod analysis;
 mod project;
@@ -88,10 +89,11 @@ fn main() -> ExitCode {
 
 fn run(args: &Args) -> anyhow::Result<ExitCode> {
     let table = Table::parse(msrv_floor_table::TABLE)?;
+    let project = Project::load(args.manifest_path.as_deref())?;
     if args.check {
-        return check(args, &table);
+        return check(args, &project, &table);
     }
-    let analysis = analyze(args.manifest_path.as_deref(), args.dependencies(), &table)?;
+    let analysis = analyze(&project, project.package(), args.dependencies(), &table);
     for warning in &analysis.warnings {
         log(&format!("warning: {warning}"));
     }
@@ -109,28 +111,36 @@ fn run(args: &Args) -> anyhow::Result<ExitCode> {
 }
 
 /// Compares the declared version of every package with its own floor.
-fn check(args: &Args, table: &Table) -> anyhow::Result<ExitCode> {
-    let members = project::members(args.manifest_path.as_deref())?;
-    if members.iter().all(|member| member.rust_version.is_none()) {
+fn check(args: &Args, project: &Project, table: &Table) -> anyhow::Result<ExitCode> {
+    let members = project.members();
+    let manifests: Vec<&Path> = members
+        .iter()
+        .filter(|member| member.rust_version.is_some())
+        .map(|member| member.manifest.as_path())
+        .collect();
+    if manifests.is_empty() {
         bail!("no package declares a rust-version");
     }
+    let analyses = analyze_members(project, &manifests, args.dependencies(), table)?;
+    let mut analyses = analyses.iter();
     let mut warnings = BTreeSet::new();
     let mut results = Vec::new();
     let mut passed = true;
-    for member in members {
+    for member in &members {
         let name = &member.name;
-        let Some(declared) = &member.rust_version else {
+        let declared = member.rust_version.as_ref();
+        // Only members that declare a version were analyzed.
+        let Some((declared, analysis)) = declared.and_then(|v| Some((v, analyses.next()?))) else {
             results.push(format!("{name}: skipped (no rust-version)\n"));
             continue;
         };
-        let analysis = analyze(Some(&member.manifest), args.dependencies(), table)?;
         for warning in &analysis.warnings {
             // Members often have the same problem, such as a missing lockfile.
             if warnings.insert(warning.clone()) {
                 log(&format!("warning: {warning}"));
             }
         }
-        let check = report::check(name, declared, &analysis, args.top, args.relax_deps);
+        let check = report::check(name, declared, analysis, args.top, args.relax_deps);
         passed &= check.passed;
         results.push(check.text);
     }

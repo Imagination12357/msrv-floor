@@ -6,7 +6,18 @@ use std::process::Command;
 use semver::Version;
 use tempfile::TempDir;
 
-use crate::project::{Project, load, members};
+use crate::analysis::Finding;
+use crate::project::{Project, highest};
+use crate::walk::SourcePackage;
+
+/// What the tool reads from a project.
+struct Loaded {
+    root: PathBuf,
+    packages: Vec<SourcePackage>,
+    /// Requirements of the editions and dependencies.
+    findings: Vec<Finding>,
+    warnings: Vec<String>,
+}
 
 /// Projects that only use path dependencies, so that nothing is downloaded.
 struct Fixture(TempDir);
@@ -52,18 +63,34 @@ impl Fixture {
     }
 
     /// Loads a project with relaxed dependencies.
-    fn load(&self, manifest: &str) -> Project {
+    fn load(&self, manifest: &str) -> Loaded {
         self.load_with(manifest, true)
     }
 
     /// Loads a project and checks that no file was created or changed.
-    fn load_with(&self, manifest: &str, relax: bool) -> Project {
+    fn load_with(&self, manifest: &str, relax: bool) -> Loaded {
         let before = snapshot(self.0.path());
-        let mut project = load(Some(&self.path(manifest))).unwrap();
-        let edition = project.findings.iter().map(|f| &f.version).max().cloned();
-        project.add_dependencies(edition.as_ref(), relax);
+        let project = self.project(manifest);
+        let package = project.package();
+        let mut findings = project.edition_floors(package);
+        let (found, warnings) = project.dependencies(package, highest(&findings), relax);
+        findings.extend(found);
         assert!(before == snapshot(self.0.path()), "files were modified");
-        project
+        Loaded {
+            root: project.root().to_path_buf(),
+            packages: project.sources(package),
+            findings,
+            warnings,
+        }
+    }
+
+    fn project(&self, manifest: &str) -> Project {
+        Project::load(Some(&self.path(manifest))).unwrap()
+    }
+
+    fn packages(&self, manifest: &str) -> Vec<SourcePackage> {
+        let project = self.project(manifest);
+        project.sources(project.package())
     }
 }
 
@@ -89,7 +116,7 @@ fn external(name: &str, rest: &str) -> String {
     format!("{}\n[workspace]\n", package(name, rest))
 }
 
-fn labels(project: &Project) -> BTreeSet<(&str, String)> {
+fn labels(project: &Loaded) -> BTreeSet<(&str, String)> {
     project
         .findings
         .iter()
@@ -98,7 +125,7 @@ fn labels(project: &Project) -> BTreeSet<(&str, String)> {
 }
 
 #[track_caller]
-fn assert_labels(project: &Project, expected: &[(&str, &str)]) {
+fn assert_labels(project: &Loaded, expected: &[(&str, &str)]) {
     let expected = expected.iter().map(|(l, v)| (*l, v.to_string())).collect();
     assert_eq!(labels(project), expected, "{:?}", project.warnings);
 }
@@ -179,8 +206,8 @@ fn lists_binaries_that_default_features_enable() {
         ("a/Cargo.toml", &manifest),
         ("dep/Cargo.toml", &external("dep", "[features]\nx = []")),
     ]);
-    let project = load(Some(&fixture.path("a/Cargo.toml"))).unwrap();
-    let targets: BTreeSet<_> = project.packages[0]
+    let packages = fixture.packages("a/Cargo.toml");
+    let targets: BTreeSet<_> = packages[0]
         .targets
         .iter()
         .map(|t| t.file_stem().unwrap().to_str().unwrap())
@@ -204,10 +231,10 @@ fn reads_what_changes_the_meaning_of_std_names() {
         ("a/Cargo.toml", &manifest),
         ("b/Cargo.toml", &package("b", "edition = \"2018\"")),
     ]);
-    let a = &load(Some(&fixture.path("a/Cargo.toml"))).unwrap().packages[0];
+    let a = &fixture.packages("a/Cargo.toml")[0];
     assert_eq!(a.renamed_crates, ["core"]);
     assert!(a.edition_2015);
-    let b = &load(Some(&fixture.path("b/Cargo.toml"))).unwrap().packages[0];
+    let b = &fixture.packages("b/Cargo.toml")[0];
     assert!(b.renamed_crates.is_empty());
     assert!(!b.edition_2015);
 }
@@ -240,8 +267,8 @@ fn reads_library_names_of_path_dependencies() {
             &external("alloc", "[lib]\nname = \"my_alloc\""),
         ),
     ]);
-    let project = load(Some(&fixture.path("a/Cargo.toml"))).unwrap();
-    assert_eq!(project.packages[0].renamed_crates, ["core"]);
+    let packages = fixture.packages("a/Cargo.toml");
+    assert_eq!(packages[0].renamed_crates, ["core"]);
 }
 
 #[test]
@@ -258,11 +285,8 @@ fn reads_other_names_of_rustversion() {
         "#,
     );
     let fixture = Fixture::new(&[("a/Cargo.toml", &manifest)]);
-    let project = load(Some(&fixture.path("a/Cargo.toml"))).unwrap();
-    assert_eq!(
-        project.packages[0].rustversion_crates,
-        ["rustversion_compat"]
-    );
+    let packages = fixture.packages("a/Cargo.toml");
+    assert_eq!(packages[0].rustversion_crates, ["rustversion_compat"]);
 }
 
 #[test]
@@ -276,8 +300,8 @@ fn trusts_only_the_real_workspace_crates_of_std() {
         "#,
     );
     let fixture = Fixture::new(&[("a/Cargo.toml", &manifest)]);
-    let project = load(Some(&fixture.path("a/Cargo.toml"))).unwrap();
-    assert_eq!(project.packages[0].renamed_crates, ["alloc"]);
+    let packages = fixture.packages("a/Cargo.toml");
+    assert_eq!(packages[0].renamed_crates, ["alloc"]);
 }
 
 #[test]
@@ -530,7 +554,7 @@ fn ignores_default_members_for_a_single_package() {
 #[test]
 fn errors_on_missing_manifest() {
     let fixture = Fixture::new(&[]);
-    assert!(load(Some(&fixture.path("Cargo.toml"))).is_err());
+    assert!(Project::load(Some(&fixture.path("Cargo.toml"))).is_err());
 }
 
 #[test]
@@ -549,7 +573,7 @@ fn lists_members_with_their_rust_version() {
         ("c/Cargo.toml", &package("c", "")),
     ]);
     let list = |manifest: &str| -> Vec<(String, Option<Version>)> {
-        let members = members(Some(&fixture.path(manifest))).unwrap();
+        let members = fixture.project(manifest).members();
         let mut list: Vec<_> = members
             .into_iter()
             .map(|member| (member.name, member.rust_version))

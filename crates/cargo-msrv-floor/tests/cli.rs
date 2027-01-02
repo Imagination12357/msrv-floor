@@ -275,3 +275,68 @@ fn cli_rejects_check_with_output_format() {
         "{output:?}"
     );
 }
+
+#[test]
+fn cli_check_keeps_features_of_members_apart() {
+    // Outside of the workspace, because members are no evidence.
+    let external = tempfile::tempdir().unwrap();
+    let package = |name: &str, rest: &str| {
+        let dir = external.path().join(name);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        let manifest = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n{rest}");
+        fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+        fs::write(dir.join("src/lib.rs"), "").unwrap();
+    };
+    package("new", "rust-version = \"1.80\"");
+    package(
+        "dep",
+        "[dependencies]\nnew = { path = \"../new\", optional = true }\n[features]\nx = [\"new\"]",
+    );
+    let member = |features: &str| {
+        let path = external.path().join("dep");
+        format!(
+            "rust-version = \"1.60\"\n[dependencies]\n\
+             dep = {{ path = '{}', features = [{features}] }}",
+            path.display()
+        )
+    };
+    let dir = workspace(&[("a", &member(""), ""), ("b", &member("\"x\""), "")]);
+    lock(dir.path());
+    let output = run(dir.path(), &["--check"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(stderr(&output), "");
+    let stdout = stdout(&output);
+    assert!(
+        stdout.starts_with(
+            "a: ok (rust-version 1.60, floor 1.56)\n\n\
+             b: rust-version 1.60 is below the floor 1.80\n"
+        ),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn cli_check_keeps_the_order_of_members() {
+    let names = ["a", "b", "c", "d", "e", "f"];
+    let members = names.map(|name| (name, "rust-version = \"1.60\"", "mod missing;"));
+    let dir = workspace(&members);
+    // The first member takes the longest.
+    let mut modules = String::from("mod missing;\n");
+    for index in 0..300 {
+        modules += &format!("mod m{index};\n");
+        let module = "pub fn f(x: u8) -> u8 { x }\n".repeat(20);
+        fs::write(dir.path().join(format!("a/src/m{index}.rs")), module).unwrap();
+    }
+    fs::write(dir.path().join("a/src/lib.rs"), modules).unwrap();
+
+    let output = run(dir.path(), &["--check"]);
+    assert!(output.status.success(), "{output:?}");
+    let expected = names.map(|name| format!("{name}: ok (rust-version 1.60, floor 1.56)\n"));
+    assert_eq!(stdout(&output), expected.concat());
+    let warnings: Vec<&str> = stderr(&output).lines().collect();
+    assert_eq!(warnings.len(), names.len(), "{warnings:?}");
+    for (name, warning) in names.iter().zip(warnings) {
+        let file = Path::new(name).join("src").join("lib.rs");
+        assert!(warning.contains(file.to_str().unwrap()), "{warning}");
+    }
+}

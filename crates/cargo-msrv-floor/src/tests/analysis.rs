@@ -1,6 +1,7 @@
 use std::fs;
 
 use crate::analysis::{Dependencies, Table, analyze};
+use crate::project::Project;
 
 #[test]
 fn analyzes_sources_and_metadata() {
@@ -23,12 +24,8 @@ fn analyzes_sources_and_metadata() {
         "#,
     )
     .unwrap();
-    let analysis = analyze(
-        Some(&dir.path().join("Cargo.toml")),
-        Dependencies::Locked,
-        &table,
-    )
-    .unwrap();
+    let project = Project::load(Some(&dir.path().join("Cargo.toml"))).unwrap();
+    let analysis = analyze(&project, project.package(), Dependencies::Locked, &table);
     let mut labels: Vec<_> = analysis.findings.iter().map(|f| f.label.as_str()).collect();
     labels.sort();
     assert_eq!(labels, ["edition 2021", "std::sync::LazyLock"]);

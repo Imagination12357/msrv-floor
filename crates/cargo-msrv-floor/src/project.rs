@@ -6,8 +6,9 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use cargo_metadata::{Dependency, DependencyKind, Edition, Metadata, MetadataCommand};
 use cargo_metadata::{Package, Target, TargetKind};
 use semver::Version;
@@ -17,18 +18,16 @@ use crate::relax::{Workspace, relax};
 use crate::rules::STD_CRATES;
 use crate::walk::SourcePackage;
 
+/// A workspace and what Cargo says about it. Every member shares one value, so
+/// that Cargo is asked only once.
 pub struct Project {
-    /// The workspace root.
-    pub root: PathBuf,
-    /// The sources of the analysed packages.
-    pub packages: Vec<SourcePackage>,
-    /// Requirements of the editions and dependencies.
-    pub findings: Vec<Finding>,
-    pub warnings: Vec<String>,
     /// The workspace without dependencies.
     metadata: Metadata,
-    /// The manifest of the analysed package, or `None` for every member.
+    /// The manifest of the selected package, or `None` for a virtual workspace.
     package: Option<PathBuf>,
+    host: OnceLock<Result<String, String>>,
+    /// The workspace with the dependencies in `Cargo.lock`.
+    locked: OnceLock<Result<Metadata, String>>,
 }
 
 /// A package of the project and the Rust version that it claims to support.
@@ -39,137 +38,178 @@ pub struct Member {
     pub rust_version: Option<Version>,
 }
 
-/// Lists the package of `manifest_path`, or every member if it is a virtual
-/// workspace. Without a path, the manifest is searched like Cargo does.
-pub fn members(manifest_path: Option<&Path>) -> anyhow::Result<Vec<Member>> {
-    let (metadata, own) = read_workspace(manifest_path)?;
-    let packages = selected_packages(&metadata, own.as_deref());
-    Ok(packages
-        .iter()
-        .map(|package| Member {
-            name: package.name.to_string(),
-            manifest: package.manifest_path.clone().into(),
-            rust_version: package.rust_version.clone(),
-        })
-        .collect())
-}
-
-/// Loads the same packages as [`members`].
-pub fn load(manifest_path: Option<&Path>) -> anyhow::Result<Project> {
-    let (metadata, package) = read_workspace(manifest_path)?;
-    let packages = selected_packages(&metadata, package.as_deref());
-
-    Ok(Project {
-        root: metadata.workspace_root.clone().into(),
-        packages: packages.iter().map(|p| source_package(p)).collect(),
-        findings: packages.iter().filter_map(|p| edition_floor(p)).collect(),
-        warnings: Vec::new(),
-        package,
-        metadata,
-    })
-}
-
-/// Reads the workspace without dependencies, and returns the manifest of the
-/// package of `manifest_path` unless it is a virtual workspace.
-fn read_workspace(manifest_path: Option<&Path>) -> anyhow::Result<(Metadata, Option<PathBuf>)> {
-    let manifest = match manifest_path {
-        Some(path) => path.to_path_buf(),
-        None => find_manifest()?,
-    };
-    let metadata = MetadataCommand::new()
-        .manifest_path(&manifest)
-        .no_deps()
-        .exec()?;
-
-    let canonical = fs::canonicalize(&manifest)?;
-    let own = metadata
-        .workspace_packages()
-        .iter()
-        .find(|p| fs::canonicalize(&p.manifest_path).is_ok_and(|path| path == canonical))
-        .map(|package| package.manifest_path.clone().into());
-    Ok((metadata, own))
-}
-
-/// Returns the package with the manifest `own`, or every member without one.
-fn selected_packages<'a>(metadata: &'a Metadata, own: Option<&Path>) -> Vec<&'a Package> {
-    let mut packages = metadata.workspace_packages();
-    packages.retain(|package| own.is_none_or(|own| own == package.manifest_path.as_std_path()));
-    packages
-}
-
+/// In the methods, `package` is the manifest of a member, or `None` for all.
 impl Project {
-    /// Adds the requirements of the dependencies. Problems only produce a warning.
+    /// Reads the workspace of `manifest_path`. Without a path, the manifest is
+    /// searched like Cargo does.
+    pub fn load(manifest_path: Option<&Path>) -> anyhow::Result<Project> {
+        let manifest = match manifest_path {
+            Some(path) => path.to_path_buf(),
+            None => find_manifest()?,
+        };
+        let metadata = MetadataCommand::new()
+            .manifest_path(&manifest)
+            .no_deps()
+            .exec()?;
+
+        let canonical = fs::canonicalize(&manifest)?;
+        let package = metadata
+            .workspace_packages()
+            .iter()
+            .find(|p| fs::canonicalize(&p.manifest_path).is_ok_and(|path| path == canonical))
+            .map(|package| package.manifest_path.clone().into());
+        Ok(Project {
+            metadata,
+            package,
+            host: OnceLock::new(),
+            locked: OnceLock::new(),
+        })
+    }
+
+    /// The workspace root.
+    pub fn root(&self) -> &Path {
+        self.metadata.workspace_root.as_std_path()
+    }
+
+    /// The manifest of the package that the user selected, or `None` if it is a
+    /// virtual workspace.
+    pub fn package(&self) -> Option<&Path> {
+        self.package.as_deref()
+    }
+
+    /// Lists the selected package, or every member of a virtual workspace.
+    pub fn members(&self) -> Vec<Member> {
+        self.packages(self.package())
+            .iter()
+            .map(|package| Member {
+                name: package.name.to_string(),
+                manifest: package.manifest_path.clone().into(),
+                rust_version: package.rust_version.clone(),
+            })
+            .collect()
+    }
+
+    pub fn sources(&self, package: Option<&Path>) -> Vec<SourcePackage> {
+        let packages = self.packages(package);
+        packages.iter().map(|p| source_package(p)).collect()
+    }
+
+    /// Returns the requirements of the editions.
+    pub fn edition_floors(&self, package: Option<&Path>) -> Vec<Finding> {
+        let packages = self.packages(package);
+        packages.iter().filter_map(|p| edition_floor(p)).collect()
+    }
+
+    /// Returns the requirements of the dependencies, and warnings about problems.
     ///
     /// The versions come from the lock file. With `relax`, older ones that the
     /// manifests allow are tried if the locked ones need more than `floor`, the
     /// highest requirement so far.
-    pub fn add_dependencies(&mut self, floor: Option<&Version>, relax: bool) {
-        if !self.has_dependencies() {
-            return;
+    pub fn dependencies(
+        &self,
+        package: Option<&Path>,
+        floor: Option<&Version>,
+        relax: bool,
+    ) -> (Vec<Finding>, Vec<String>) {
+        if !self.has_dependencies(package) {
+            return (Vec::new(), Vec::new());
         }
-        let findings = match self.locked_dependencies() {
-            Ok(locked) if relax && highest(&locked) > floor => {
-                match self.relaxed_dependencies(floor, highest(&locked)) {
-                    Ok(relaxed) if highest(&relaxed) <= highest(&locked) => relaxed,
-                    Ok(_) => locked,
-                    Err(error) => {
-                        self.warnings.push(format!(
-                            "used the dependency versions in Cargo.lock, older ones may be possible: {error:#}"
-                        ));
-                        locked
-                    }
-                }
-            }
+        let locked = match self.locked_dependencies(package) {
             Ok(locked) => locked,
-            Err(locked) if relax => match self.relaxed_dependencies(floor, None) {
-                Ok(relaxed) => relaxed,
-                Err(error) => {
-                    self.warnings
-                        .push(format!("skipped dependencies: {locked:#}; {error:#}"));
-                    return;
-                }
-            },
+            Err(locked) if relax => {
+                return match self.relaxed_dependencies(package, floor, None) {
+                    Ok(relaxed) => (relaxed, Vec::new()),
+                    Err(error) => {
+                        let warning = format!("skipped dependencies: {locked:#}; {error:#}");
+                        (Vec::new(), vec![warning])
+                    }
+                };
+            }
             Err(error) => {
-                self.warnings
-                    .push(format!("skipped dependencies, try --relax-deps: {error:#}"));
-                return;
+                let warning = format!("skipped dependencies, try --relax-deps: {error:#}");
+                return (Vec::new(), vec![warning]);
             }
         };
-        self.findings.extend(findings);
+        if !relax || highest(&locked) <= floor {
+            return (locked, Vec::new());
+        }
+        match self.relaxed_dependencies(package, floor, highest(&locked)) {
+            Ok(relaxed) if highest(&relaxed) <= highest(&locked) => (relaxed, Vec::new()),
+            Ok(_) => (locked, Vec::new()),
+            Err(error) => {
+                let warning = format!(
+                    "used the dependency versions in Cargo.lock, older ones may be possible: {error:#}"
+                );
+                (locked, vec![warning])
+            }
+        }
     }
 
-    fn has_dependencies(&self) -> bool {
-        selected_packages(&self.metadata, self.package.as_deref())
+    fn packages(&self, package: Option<&Path>) -> Vec<&Package> {
+        let mut packages = self.metadata.workspace_packages();
+        packages.retain(|p| package.is_none_or(|path| path == p.manifest_path.as_std_path()));
+        packages
+    }
+
+    fn has_dependencies(&self, package: Option<&Path>) -> bool {
+        self.packages(package)
             .iter()
             .flat_map(|p| &p.dependencies)
             .any(|dependency| dependency.kind != DependencyKind::Development)
     }
 
-    /// The manifest that stands for the whole analysis.
-    fn manifest(&self) -> PathBuf {
-        let root = || self.root.join("Cargo.toml");
-        self.package.clone().unwrap_or_else(root)
+    /// The manifest that stands for `package`.
+    fn manifest(&self, package: Option<&Path>) -> PathBuf {
+        package.map_or_else(|| self.root().join("Cargo.toml"), Path::to_path_buf)
     }
 
-    fn locked_dependencies(&self) -> anyhow::Result<Vec<Finding>> {
-        let lock = self.root.join("Cargo.lock");
+    fn host(&self) -> anyhow::Result<&str> {
+        let host = self.host.get_or_init(|| shared(host()));
+        host.as_deref().map_err(|error| anyhow!("{error}"))
+    }
+
+    fn locked_metadata(&self) -> anyhow::Result<&Metadata> {
+        let manifest = self.manifest(self.package());
+        let metadata = self
+            .locked
+            .get_or_init(|| shared(self.host().and_then(|host| metadata(&manifest, host))));
+        metadata.as_ref().map_err(|error| anyhow!("{error}"))
+    }
+
+    fn locked_dependencies(&self, package: Option<&Path>) -> anyhow::Result<Vec<Finding>> {
+        let lock = self.root().join("Cargo.lock");
         if !lock.is_file() {
             bail!("Cargo.lock not found");
         }
-        dependency_floors(&self.manifest(), &host()?, &lock)
+        let host = self.host()?;
+        let metadata = self.locked_metadata()?;
+        let spec = package.and_then(|_| self.packages(package).first().map(|p| package_spec(p)));
+        let manifest = self.manifest(package);
+        dependency_floors(metadata, &manifest, spec.as_deref(), host, &lock)
     }
 
     fn relaxed_dependencies(
         &self,
+        package: Option<&Path>,
         floor: Option<&Version>,
         limit: Option<&Version>,
     ) -> anyhow::Result<Vec<Finding>> {
-        let host = host()?;
-        let workspace = Workspace::copy(&self.metadata, self.package.as_deref())?;
+        let host = self.host()?;
+        let source = self.manifest(package);
+        let workspace = Workspace::copy(&self.metadata, package)?;
         relax(&workspace, floor, limit, |manifest| {
-            dependency_floors(manifest, &host, &self.manifest())
+            let metadata = metadata(manifest, host)?;
+            // A virtual workspace has no root.
+            let root = metadata.resolve.as_ref().and_then(|r| r.root.as_ref());
+            let spec = root.map(|id| package_spec(&metadata[id]));
+            dependency_floors(&metadata, manifest, spec.as_deref(), host, &source)
         })
     }
+}
+
+/// Makes an error that several warnings can show.
+fn shared<T>(result: anyhow::Result<T>) -> Result<T, String> {
+    result.map_err(|error| format!("{error:#}"))
 }
 
 pub(crate) fn highest(findings: &[Finding]) -> Option<&Version> {
@@ -291,24 +331,34 @@ fn edition_floor(package: &Package) -> Option<Finding> {
     })
 }
 
-/// Returns the `rust-version` of every dependency that a normal build uses.
-///
-/// Workspace members are left out: their `rust-version` is what the user
-/// claims, not evidence. The location is `source`, which determines the versions.
-fn dependency_floors(manifest: &Path, host: &str, source: &Path) -> anyhow::Result<Vec<Finding>> {
+/// Reads a workspace with its locked dependencies.
+fn metadata(manifest: &Path, host: &str) -> anyhow::Result<Metadata> {
     let metadata = MetadataCommand::new()
         .manifest_path(manifest)
         .other_options(["--locked", "--filter-platform", host].map(String::from))
         .exec()?;
+    Ok(metadata)
+}
+
+/// Returns the `rust-version` of every dependency that a normal build of
+/// `package`, or of the whole workspace, uses. `metadata` describes the workspace
+/// of `manifest`.
+///
+/// Workspace members are left out: their `rust-version` is what the user
+/// claims, not evidence. The location is `source`, which determines the versions.
+fn dependency_floors(
+    metadata: &Metadata,
+    manifest: &Path,
+    package: Option<&str>,
+    host: &str,
+    source: &Path,
+) -> anyhow::Result<Vec<Finding>> {
     let members: BTreeSet<PackageKey> = metadata
         .workspace_packages()
         .iter()
         .map(|p| (p.name.to_string(), p.version.clone()))
         .collect();
-    // A virtual workspace has no root.
-    let root = metadata.resolve.as_ref().and_then(|r| r.root.as_ref());
-    let package = root.map(|id| package_spec(&metadata[id]));
-    let used = used_packages(manifest, package.as_deref(), host, &members)?;
+    let used = used_packages(manifest, package, host, &members)?;
 
     let mut findings = Vec::new();
     for ((name, version), origins) in used {

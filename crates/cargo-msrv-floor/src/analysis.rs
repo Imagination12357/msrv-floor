@@ -1,10 +1,16 @@
 use std::collections::HashMap;
+use std::io;
+use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
+use anyhow::Context;
 use semver::Version;
 use serde::Deserialize;
 
-use crate::{project, rules, walk};
+use crate::project::{Project, highest};
+use crate::{rules, walk};
 
 /// Stabilization versions of language features and standard library APIs.
 #[derive(Debug)]
@@ -91,31 +97,79 @@ pub enum Dependencies {
     Relaxed,
 }
 
-/// Analyzes the project of `manifest_path`, or of the current directory.
+/// Analyzes the member with the manifest `package`, or all of them together.
 ///
 /// Problems with single files or with dependencies become warnings.
 pub fn analyze(
-    manifest_path: Option<&Path>,
+    project: &Project,
+    package: Option<&Path>,
     dependencies: Dependencies,
     table: &Table,
-) -> anyhow::Result<Analysis> {
-    let mut project = project::load(manifest_path)?;
-    let walk = walk::walk(&project.packages);
+) -> Analysis {
+    let mut findings = project.edition_floors(package);
+    let walk = walk::walk(&project.sources(package));
     for file in &walk.files {
-        project.findings.extend(rules::scan(file, table));
+        findings.extend(rules::scan(file, table));
     }
+    let mut warnings = Vec::new();
     if dependencies != Dependencies::Ignored {
-        let floor = project::highest(&project.findings).cloned();
-        project.add_dependencies(floor.as_ref(), dependencies == Dependencies::Relaxed);
+        let relax = dependencies == Dependencies::Relaxed;
+        let (found, problems) = project.dependencies(package, highest(&findings), relax);
+        findings.extend(found);
+        warnings.extend(problems);
     }
-    let mut analysis = Analysis {
-        root: project.root,
-        findings: project.findings,
+    warnings.extend(walk.warnings);
+    Analysis {
+        root: project.root().to_path_buf(),
+        findings,
         skipped_cfg: walk.skipped_cfg,
-        warnings: project.warnings,
+        warnings,
+    }
+}
+
+/// More do not help, because the processes of Cargo already use several cores.
+const MAX_THREADS: usize = 4;
+
+/// The usual size for the main thread on Linux. The default for other threads is
+/// smaller, and deeply nested code needs a large stack.
+const STACK_SIZE: usize = 8 << 20;
+
+/// Analyzes each of the members with these manifests on its own. The results have
+/// the same order.
+pub fn analyze_members(
+    project: &Project,
+    manifests: &[&Path],
+    dependencies: Dependencies,
+    table: &Table,
+) -> anyhow::Result<Vec<Analysis>> {
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut results = Vec::new();
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(manifest) = manifests.get(index) else {
+                return results;
+            };
+            let analysis = analyze(project, Some(manifest), dependencies, table);
+            results.push((index, analysis));
+        }
     };
-    analysis.warnings.extend(walk.warnings);
-    Ok(analysis)
+    let mut results = thread::scope(|scope| {
+        let threads = (0..manifests.len().min(MAX_THREADS))
+            .map(|_| {
+                let builder = thread::Builder::new().stack_size(STACK_SIZE);
+                builder.spawn_scoped(scope, work)
+            })
+            .collect::<io::Result<Vec<_>>>()
+            .context("could not start a thread")?;
+        let results = threads.into_iter().flat_map(|thread| match thread.join() {
+            Ok(results) => results,
+            Err(panic) => resume_unwind(panic),
+        });
+        anyhow::Ok(results.collect::<Vec<_>>())
+    })?;
+    results.sort_by_key(|(index, _)| *index);
+    Ok(results.into_iter().map(|(_, analysis)| analysis).collect())
 }
 
 #[cfg(test)]
