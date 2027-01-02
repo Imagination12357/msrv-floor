@@ -16,6 +16,12 @@ cargo install --force cargo-msrv-floor
 
 Do not add `--locked`, because that installs the table from when this version of the tool was released. Cargo 1.100 and newer always install that table, so you only get a newer one with a new version of the tool.
 
+For a program of about half the size, change the build settings. The installation then takes longer:
+
+```sh
+cargo install cargo-msrv-floor --config "profile.release.lto=true" --config "profile.release.codegen-units=1" --config "profile.release.panic='abort'"
+```
+
 ## Usage
 
 Run it in a Cargo project. In this repository, it prints:
@@ -28,8 +34,8 @@ floor: >= 1.85   (table: Rust 1.101.0)
 1.85  dependency clap 4.6.10 and 14 more                                  Cargo.lock
 1.83  dependency icu_collections 2.1.1 (from cargo_metadata) and 10 more  Cargo.lock
 
-... 27 more (use --top to show more)
-skipped: 4 cfg-gated items
+... 31 more (use --top to show more)
+skipped: 5 cfg-gated items
 ```
 
 `(+2)` means that two more places have the same requirement. `(from cargo_metadata)` means that the direct dependency `cargo_metadata` needs this one.
