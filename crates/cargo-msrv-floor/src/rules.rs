@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::mem;
 
 use proc_macro2::{LineColumn, Span};
+use semver::Version;
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
@@ -17,10 +18,11 @@ use syn::{
     TraitItemFn, TypeImplTrait, UseTree,
 };
 
+use crate::analysis::{Finding, Location, Table};
 use crate::walk::{SourceFile, brace_position};
-use crate::{Finding, Location, Table, Version};
 
 /// Table names of the language features that `scan` can detect.
+#[cfg(test)]
 pub const RULES: &[&str] = &[
     "let_else",
     "generic_associated_types",

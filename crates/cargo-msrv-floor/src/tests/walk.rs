@@ -2,9 +2,10 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
-use cargo_msrv_floor::walk::{SourcePackage, Walk, walk};
 use quote::ToTokens;
 use tempfile::TempDir;
+
+use crate::walk::{SourcePackage, Walk, walk};
 
 /// Writes `files` to a temporary directory and walks from `lib.rs`.
 fn walk_files(files: &[(&str, &str)]) -> (TempDir, Walk) {

@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use cargo_msrv_floor::{Analysis, Finding, Version};
+use semver::Version;
+
+use crate::analysis::{Analysis, Finding};
 
 pub const ESTIMATE: &str = "this is an estimate: other dependency versions may need less";
 
@@ -263,9 +265,8 @@ fn short(version: &Version) -> String {
 mod tests {
     use std::path::PathBuf;
 
-    use cargo_msrv_floor::Location;
-
     use super::*;
+    use crate::analysis::Location;
 
     fn analysis(skipped_cfg: usize, findings: &[(&str, &str, &str, Option<u32>)]) -> Analysis {
         let root = PathBuf::from("project");

@@ -2,7 +2,6 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-use cargo_msrv_floor::{Dependencies, Table, analyze};
 use tempfile::TempDir;
 
 /// Runs the tool like Cargo does for `cargo msrv-floor`.
@@ -31,34 +30,6 @@ fn stdout(output: &Output) -> &str {
 
 fn stderr(output: &Output) -> &str {
     std::str::from_utf8(&output.stderr).unwrap()
-}
-
-#[test]
-fn analyzes_sources_and_metadata() {
-    let dir = project(
-        "2021",
-        "mod broken; #[cfg(x)] fn g() {}\nuse std::sync::LazyLock;",
-    );
-    fs::write(dir.path().join("src/broken.rs"), "fn {").unwrap();
-    let table = Table::parse(
-        r#"
-        rust = "1.99.0"
-        api = [{ path = "std::sync::LazyLock", version = "1.80.0" }]
-        "#,
-    )
-    .unwrap();
-    let analysis = analyze(
-        Some(&dir.path().join("Cargo.toml")),
-        Dependencies::Locked,
-        &table,
-    )
-    .unwrap();
-    let mut labels: Vec<_> = analysis.findings.iter().map(|f| f.label.as_str()).collect();
-    labels.sort();
-    assert_eq!(labels, ["edition 2021", "std::sync::LazyLock"]);
-    assert_eq!(analysis.skipped_cfg, 1);
-    // The broken module.
-    assert_eq!(analysis.warnings.len(), 1, "{:?}", analysis.warnings);
 }
 
 #[test]

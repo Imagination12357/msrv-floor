@@ -4,10 +4,18 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Context, bail};
-use cargo_msrv_floor::{Dependencies, Table, analyze, project};
 use clap::Parser;
 
+use crate::analysis::{Dependencies, Table, analyze};
+
+mod analysis;
+mod project;
+mod relax;
 mod report;
+mod rules;
+#[cfg(test)]
+mod tests;
+mod walk;
 
 // Cargo runs `cargo msrv-floor` as `cargo-msrv-floor msrv-floor`.
 #[derive(Parser)]
@@ -146,17 +154,4 @@ fn print(text: &str) -> anyhow::Result<()> {
 /// because then there is no place left to report that.
 fn log(line: &str) {
     let _ = writeln!(io::stderr(), "{line}");
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cli_defaults_top_to_ten() {
-        let Cargo::MsrvFloor(args) = Cargo::parse_from(["cargo", "msrv-floor"]);
-        assert_eq!(args.top, 10);
-        assert!(!args.relax_deps);
-        assert_eq!(args.manifest_path, None);
-    }
 }

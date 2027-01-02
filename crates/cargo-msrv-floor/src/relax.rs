@@ -6,11 +6,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use cargo_metadata::Metadata;
+use semver::Version;
 use tempfile::TempDir;
 use toml::{Table, Value};
 
+use crate::analysis::Finding;
 use crate::project::{cargo, highest, output};
-use crate::{Finding, Version};
 
 /// Searches for the lowest target at which Cargo finds a suitable version of
 /// every used dependency, and returns the requirements of the best resolution.

@@ -1,9 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use cargo_msrv_floor::rules::RULES;
-use cargo_msrv_floor::{Table, Version};
+use semver::Version;
 use tempfile::TempDir;
+
+use crate::analysis::Table;
+use crate::rules::RULES;
 
 /// The edition of each sample and the error that a compiler without the feature
 /// reports for it.

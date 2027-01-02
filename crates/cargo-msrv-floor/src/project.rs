@@ -10,11 +10,12 @@ use std::process::Command;
 use anyhow::{Context, bail};
 use cargo_metadata::{Dependency, DependencyKind, Edition, Metadata, MetadataCommand};
 use cargo_metadata::{Package, Target, TargetKind};
+use semver::Version;
 
+use crate::analysis::{Finding, Location};
 use crate::relax::{Workspace, relax};
 use crate::rules::STD_CRATES;
 use crate::walk::SourcePackage;
-use crate::{Finding, Location, Version};
 
 pub struct Project {
     /// The workspace root.

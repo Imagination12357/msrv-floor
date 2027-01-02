@@ -1,9 +1,11 @@
 use std::fs;
 use std::path::PathBuf;
 
-use cargo_msrv_floor::rules::{RULES, scan};
-use cargo_msrv_floor::walk::{RemovedItems, SourceFile, SourcePackage, walk};
-use cargo_msrv_floor::{Finding, Table, Version};
+use semver::Version;
+
+use crate::analysis::{Finding, Table};
+use crate::rules::{RULES, scan};
+use crate::walk::{RemovedItems, SourceFile, SourcePackage, walk};
 
 const TABLE: &str = r#"
     rust = "1.99.0"
@@ -47,7 +49,10 @@ fn summary(findings: &[Finding]) -> Vec<(&str, Version, u32)> {
 
 macro_rules! sample {
     ($name:literal) => {
-        ($name, include_str!(concat!("samples/", $name, ".rs")))
+        (
+            $name,
+            include_str!(concat!("../../tests/samples/", $name, ".rs")),
+        )
     };
 }
 

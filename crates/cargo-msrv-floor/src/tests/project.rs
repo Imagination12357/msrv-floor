@@ -3,9 +3,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use cargo_msrv_floor::Version;
-use cargo_msrv_floor::project::{Project, load, members};
+use semver::Version;
 use tempfile::TempDir;
+
+use crate::project::{Project, load, members};
 
 /// Projects that only use path dependencies, so that nothing is downloaded.
 struct Fixture(TempDir);

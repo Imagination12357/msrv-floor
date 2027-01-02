@@ -1,13 +1,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-pub mod project;
-mod relax;
-pub mod rules;
-pub mod walk;
-
-pub use semver::Version;
+use semver::Version;
 use serde::Deserialize;
+
+use crate::{project, rules, walk};
 
 /// Stabilization versions of language features and standard library APIs.
 #[derive(Debug)]
