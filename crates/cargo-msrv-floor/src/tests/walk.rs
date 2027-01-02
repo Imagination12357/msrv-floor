@@ -1,11 +1,31 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::PathBuf;
 
 use quote::ToTokens;
 use tempfile::TempDir;
 
-use crate::walk::{SourcePackage, Walk, walk};
+use crate::walk::{HiddenCrates, Skipped, SourceFile, SourcePackage, walk};
+
+/// Everything that the walk of a package returns.
+struct Walk {
+    files: Vec<SourceFile>,
+    hidden: HiddenCrates,
+    skipped_cfg: usize,
+    warnings: Vec<String>,
+}
+
+fn collect(package: &SourcePackage, seen: &mut HashSet<PathBuf>) -> Walk {
+    let mut files = Vec::new();
+    let mut skipped = Skipped::default();
+    let hidden = walk(package, seen, &mut skipped, |file| files.push(file));
+    Walk {
+        files,
+        hidden,
+        skipped_cfg: skipped.cfg,
+        warnings: skipped.warnings,
+    }
+}
 
 /// Writes `files` to a temporary directory and walks from `lib.rs`.
 fn walk_files(files: &[(&str, &str)]) -> (TempDir, Walk) {
@@ -21,7 +41,7 @@ fn walk_package(files: &[(&str, &str)], mut package: SourcePackage) -> (TempDir,
         fs::write(path, source).unwrap();
     }
     package.targets.push(dir.path().join("lib.rs"));
-    let walk = walk(&[package]);
+    let walk = collect(&package, &mut HashSet::new());
     (dir, walk)
 }
 
@@ -313,7 +333,7 @@ fn removes_test_and_bench_functions() {
 }
 
 #[test]
-fn records_renamed_std_crates_for_every_file() {
+fn records_renamed_std_crates() {
     let (_dir, walk) = walk_files(&[
         (
             "lib.rs",
@@ -329,9 +349,7 @@ fn records_renamed_std_crates_for_every_file() {
     // Everything in `core` is also in `std`, and was there no later, so
     // `core as std` cannot make a `std` path need less.
     assert_eq!(walk.files.len(), 2);
-    for file in &walk.files {
-        assert_eq!(file.renamed_crates, ["core"]);
-    }
+    assert_eq!(walk.hidden.renamed, ["core"]);
 }
 
 /// In edition 2015, `use` paths start at the crate root. Later, a module such as
@@ -350,9 +368,7 @@ fn applies_names_of_the_crate_root_only_in_edition_2015() {
         };
         let (_dir, walk) = walk_package(&files, package);
         assert_eq!(walk.files.len(), 3);
-        for file in &walk.files {
-            assert_eq!(file.renamed_crates, expected, "{}", file.path.display());
-        }
+        assert_eq!(walk.hidden.renamed, expected);
     }
 }
 
@@ -368,7 +384,8 @@ fn keeps_renamed_dependencies_apart_between_packages() {
             ..SourcePackage::default()
         }
     });
-    let walk = walk(&packages);
-    assert_eq!(walk.files[0].renamed_crates, ["core"]);
-    assert!(walk.files[1].renamed_crates.is_empty());
+    let mut seen = HashSet::new();
+    let [first, second] = packages.map(|package| collect(&package, &mut seen));
+    assert_eq!(first.hidden.renamed, ["core"]);
+    assert!(second.hidden.renamed.is_empty());
 }

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -9,7 +9,8 @@ use semver::Version;
 use serde::Deserialize;
 
 use crate::project::{Project, finished, highest};
-use crate::{rules, walk};
+use crate::rules::{keep_certain, scan};
+use crate::walk::{Skipped, walk};
 
 /// Stabilization versions of language features and standard library APIs.
 #[derive(Debug)]
@@ -108,13 +109,18 @@ pub fn analyze(
     let mut findings = project.edition_floors(package);
     let mut warnings = Vec::new();
     let count = dependencies != Dependencies::Ignored && project.has_dependencies(package);
-    let walk = thread::scope(|scope| {
+    let skipped = thread::scope(|scope| {
         // Cargo can read the lock file during the scan.
         let read = || project.locked_dependencies(package);
         let thread = count.then(|| thread::Builder::new().spawn_scoped(scope, read));
-        let walk = walk::walk(&project.sources(package));
-        for file in &walk.files {
-            findings.extend(rules::scan(file, table));
+        let mut skipped = Skipped::default();
+        let mut seen = HashSet::new();
+        for package in project.sources(package) {
+            let mut found = Vec::new();
+            let hidden = walk(&package, &mut seen, &mut skipped, |file| {
+                found.extend(scan(&file, table));
+            });
+            findings.extend(keep_certain(found, &hidden));
         }
         if let Some(thread) = thread {
             let locked = thread.map_or_else(|_| read(), |thread| finished(thread.join()));
@@ -124,13 +130,13 @@ pub fn analyze(
             findings.extend(found);
             warnings.extend(problems);
         }
-        walk
+        skipped
     });
-    warnings.extend(walk.warnings);
+    warnings.extend(skipped.warnings);
     Analysis {
         root: project.root().to_path_buf(),
         findings,
-        skipped_cfg: walk.skipped_cfg,
+        skipped_cfg: skipped.cfg,
         warnings,
     }
 }

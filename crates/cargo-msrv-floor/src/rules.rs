@@ -3,6 +3,7 @@
 //! Names are resolved within one file. Whenever a name could refer to something
 //! outside the standard library, nothing is reported.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::mem;
 
@@ -19,7 +20,7 @@ use syn::{
 };
 
 use crate::analysis::{Finding, Location, Table};
-use crate::walk::{SourceFile, brace_position};
+use crate::walk::{HiddenCrates, SourceFile, brace_position};
 
 /// Table names of the language features that `scan` can detect.
 #[cfg(test)]
@@ -33,12 +34,44 @@ pub const RULES: &[&str] = &[
     "let_chains",
 ];
 
-/// Reports everything in `file` that has a version in `table`.
-pub fn scan(file: &SourceFile, table: &Table) -> Vec<Finding> {
+/// The names that a finding takes for the crates of the standard library. Whether
+/// that is right is known only after the whole package has been read.
+#[derive(Clone, Copy, Default)]
+pub struct Assumptions {
+    /// Whether each of [`STD_CRATES`] must not be renamed.
+    not_renamed: [bool; 3],
+    /// Whether none of the package's modules may have an item with this name,
+    /// because a glob import could bring it in.
+    not_in_glob: [bool; 3],
+}
+
+impl Assumptions {
+    fn hold(self, hidden: &HiddenCrates) -> bool {
+        let agree = |assumed: [bool; 3], hidden: &[String]| {
+            let mut names = STD_CRATES.iter().zip(assumed);
+            names.all(|(name, assumed)| !assumed || hidden.iter().all(|h| h != name))
+        };
+        agree(self.not_renamed, &hidden.renamed) && agree(self.not_in_glob, &hidden.glob)
+    }
+}
+
+/// Removes the findings of a package that rely on a hidden crate.
+pub fn keep_certain(findings: Vec<(Finding, Assumptions)>, hidden: &HiddenCrates) -> Vec<Finding> {
+    let findings = findings.into_iter();
+    findings
+        .filter(|(_, assumptions)| assumptions.hold(hidden))
+        .map(|(finding, _)| finding)
+        .collect()
+}
+
+/// Reports everything in `file` that has a version in `table`. Use
+/// [`keep_certain`] once the whole package has been scanned.
+pub fn scan(file: &SourceFile, table: &Table) -> Vec<(Finding, Assumptions)> {
     let mut scanner = Scanner {
         file,
         table,
         findings: Vec::new(),
+        assumptions: Cell::default(),
         scopes: vec![Scope::with_removed(file.ast.items.iter(), file, None)],
     };
     scanner.visit_file(&file.ast);
@@ -70,32 +103,40 @@ pub(crate) fn renamed_std_crates<'a>(items: impl Iterator<Item = &'a Item>) -> V
 struct Scanner<'a> {
     file: &'a SourceFile,
     table: &'a Table,
-    findings: Vec<Finding>,
+    findings: Vec<(Finding, Assumptions)>,
+    /// What the path that is being resolved relies on. If one of these is wrong,
+    /// nothing may be reported for it.
+    assumptions: Cell<Assumptions>,
     /// The scopes of the current module, innermost last.
     scopes: Vec<Scope>,
 }
 
 impl Scanner<'_> {
-    fn report(&mut self, version: &Version, label: &str, span: Span) {
-        self.findings.push(Finding {
+    fn report(&mut self, version: &Version, label: &str, span: Span, assumptions: Assumptions) {
+        let finding = Finding {
             version: version.clone(),
             label: label.to_string(),
             location: Location {
                 file: self.file.path.clone(),
                 line: u32::try_from(span.start().line).ok(),
             },
-        });
+        };
+        self.findings.push((finding, assumptions));
     }
 
     /// Reports a language feature, unless the table does not know it.
     fn feature(&mut self, name: &str, label: &str, span: Span) {
         if let Some(version) = self.table.features.get(name) {
-            self.report(version, label, span);
+            self.report(version, label, span, Assumptions::default());
         }
     }
 
-    /// Reports the newest item on a standard library path, if there is one.
-    fn api(&mut self, names: Option<Vec<String>>, span: Span) {
+    /// Reports the newest item on the path that `resolve` returns, if there is
+    /// one in the standard library.
+    fn api(&mut self, resolve: impl FnOnce(&Self) -> Option<Vec<String>>, span: Span) {
+        self.assumptions.take();
+        let names = resolve(self);
+        let assumptions = self.assumptions.take();
         let Some(names) = names else {
             return;
         };
@@ -111,7 +152,7 @@ impl Scanner<'_> {
         }
         // Every Rust has the APIs of 1.0.0.
         if let Some((version, label)) = newest.filter(|(v, _)| **v > Version::new(1, 0, 0)) {
-            self.report(version, &label, span);
+            self.report(version, &label, span, assumptions);
         }
     }
 
@@ -162,9 +203,11 @@ impl Scanner<'_> {
             }
             passed_glob |= scope.has_glob;
         }
-        let hidden = passed_glob && self.file.glob_crates.iter().any(|hidden| hidden == name);
+        if passed_glob {
+            self.assume(name, |assumptions| &mut assumptions.not_in_glob);
+        }
         let target = vec![name.to_string()];
-        (self.is_std_crate(name) && !hidden && is_certain(&target, &gated)).then_some(target)
+        (self.is_std_crate(name) && is_certain(&target, &gated)).then_some(target)
     }
 
     /// Returns the full path of what `name` stands for in the scope at `index`.
@@ -185,13 +228,19 @@ impl Scanner<'_> {
         }
     }
 
+    /// Returns whether `name` is a standard library crate, assuming that it is not
+    /// renamed.
     fn is_std_crate(&self, name: &str) -> bool {
+        self.assume(name, |assumptions| &mut assumptions.not_renamed);
         STD_CRATES.contains(&name)
-            && !self
-                .file
-                .renamed_crates
-                .iter()
-                .any(|renamed| renamed == name)
+    }
+
+    fn assume(&self, name: &str, list: impl FnOnce(&mut Assumptions) -> &mut [bool; 3]) {
+        if let Some(index) = STD_CRATES.iter().position(|known| *known == name) {
+            let mut assumptions = self.assumptions.get();
+            list(&mut assumptions)[index] = true;
+            self.assumptions.set(assumptions);
+        }
     }
 
     fn with_scope(&mut self, scope: Scope, visit: impl FnOnce(&mut Self)) {
@@ -278,15 +327,18 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
 
     fn visit_item_use(&mut self, node: &'ast ItemUse) {
         for import in imports(node) {
-            let names = self.resolve_import(&import.path, self.scopes.len(), MAX_IMPORT_CHAIN);
-            self.api(names, import.span);
+            let resolve = |this: &Self| {
+                this.resolve_import(&import.path, this.scopes.len(), MAX_IMPORT_CHAIN)
+            };
+            self.api(resolve, import.span);
         }
     }
 
     fn visit_path(&mut self, node: &'ast Path) {
         if let Some(first) = node.segments.first() {
-            let names = self.resolve(&NamePath::new(node), self.scopes.len(), MAX_IMPORT_CHAIN);
-            self.api(names, first.ident.span());
+            let path = NamePath::new(node);
+            let resolve = |this: &Self| this.resolve(&path, this.scopes.len(), MAX_IMPORT_CHAIN);
+            self.api(resolve, first.ident.span());
         }
         visit::visit_path(self, node);
     }

@@ -1,11 +1,12 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 
 use semver::Version;
 
 use crate::analysis::{Finding, Table};
-use crate::rules::{RULES, scan};
-use crate::walk::{RemovedItems, SourceFile, SourcePackage, walk};
+use crate::rules::{RULES, keep_certain, scan};
+use crate::walk::{HiddenCrates, RemovedItems, Skipped, SourceFile, SourcePackage, walk};
 
 const TABLE: &str = r#"
     rust = "1.99.0"
@@ -21,15 +22,22 @@ const TABLE: &str = r#"
 "#;
 
 fn scan_with(table: &str, source: &str) -> Vec<Finding> {
+    scan_hidden(table, source, &[])
+}
+
+/// Scans a file of a package where `renamed` are not the real crates.
+fn scan_hidden(table: &str, source: &str, renamed: &[&str]) -> Vec<Finding> {
     let file = SourceFile {
         path: PathBuf::from("lib.rs"),
         ast: syn::parse_file(source).unwrap(),
         removed: RemovedItems::new(),
-        renamed_crates: Vec::new(),
-        glob_crates: vec!["alloc".to_string()],
         edition_2015: false,
     };
-    scan(&file, &Table::parse(table).unwrap())
+    let hidden = HiddenCrates {
+        renamed: renamed.iter().map(|name| name.to_string()).collect(),
+        glob: vec!["alloc".to_string()],
+    };
+    keep_certain(scan(&file, &Table::parse(table).unwrap()), &hidden)
 }
 
 /// Returns `(label, version, line)` of every finding.
@@ -310,18 +318,8 @@ fn ignores_attributes() {
 
 #[test]
 fn ignores_renamed_std_crate() {
-    let file = SourceFile {
-        path: PathBuf::from("lib.rs"),
-        ast: syn::parse_file(
-            "type A = (core::error::Error, ::core::error::Error, std::sync::LazyLock);",
-        )
-        .unwrap(),
-        removed: RemovedItems::new(),
-        renamed_crates: vec!["core".to_string()],
-        glob_crates: Vec::new(),
-        edition_2015: false,
-    };
-    let findings = scan(&file, &Table::parse(APIS).unwrap());
+    let source = "type A = (core::error::Error, ::core::error::Error, std::sync::LazyLock);";
+    let findings = scan_hidden(APIS, source, &["core"]);
     assert_eq!(summary(&findings), [(LAZY, Version::new(1, 80, 0), 1)]);
 }
 
@@ -329,23 +327,74 @@ fn ignores_renamed_std_crate() {
 /// The first file is the crate root.
 #[track_caller]
 fn assert_package(edition_2015: bool, files: &[(&str, &str)], expected: &[(&str, u32)]) {
+    assert_targets(edition_2015, &files[..1], &files[1..], expected);
+}
+
+/// The same for a package with several crate roots.
+#[track_caller]
+fn assert_targets(
+    edition_2015: bool,
+    targets: &[(&str, &str)],
+    modules: &[(&str, &str)],
+    expected: &[(&str, u32)],
+) {
     let dir = tempfile::tempdir().unwrap();
-    for (path, source) in files {
+    for (path, source) in targets.iter().chain(modules) {
         fs::write(dir.path().join(path), source).unwrap();
     }
-    let walk = walk(&[SourcePackage {
-        targets: vec![dir.path().join(files[0].0)],
+    let package = SourcePackage {
+        targets: targets.iter().map(|(p, _)| dir.path().join(p)).collect(),
         edition_2015,
         ..SourcePackage::default()
-    }]);
-    assert!(walk.warnings.is_empty(), "{:?}", walk.warnings);
+    };
     let table = Table::parse(APIS).unwrap();
-    let findings: Vec<Finding> = walk.files.iter().flat_map(|f| scan(f, &table)).collect();
+    let mut findings = Vec::new();
+    let mut skipped = Skipped::default();
+    let hidden = walk(&package, &mut HashSet::new(), &mut skipped, |file| {
+        findings.extend(scan(&file, &table));
+    });
+    assert!(skipped.warnings.is_empty(), "{:?}", skipped.warnings);
+    let findings = keep_certain(findings, &hidden);
     let actual: Vec<_> = findings
         .iter()
         .map(|f| (f.label.as_str(), f.location.line.unwrap()))
         .collect();
-    assert_eq!(actual, expected, "{files:?}");
+    assert_eq!(actual, expected, "{targets:?} {modules:?}");
+}
+
+#[test]
+fn drops_findings_when_a_later_file_hides_the_name() {
+    let root = "mod a; use a::*; type T = core::error::Error;";
+    for (module, expected) in [
+        ("pub mod core {}", &[][..]),
+        ("pub mod other {}", &[("core::error", 1)]),
+    ] {
+        assert_package(false, &[("lib.rs", root), ("a.rs", module)], expected);
+    }
+
+    let lib = ("lib.rs", "type T = core::error::Error;");
+    for (build, expected) in [
+        ("extern crate other as core;", &[][..]),
+        ("extern crate other;", &[("core::error", 1)]),
+    ] {
+        assert_targets(false, &[lib, ("build.rs", build)], &[], expected);
+    }
+}
+
+/// The names in one path say nothing about another path of the same file.
+#[test]
+fn records_only_the_assumptions_of_a_path() {
+    for source in [
+        "type T = (core::error::Error, std::sync::LazyLock);",
+        "type T = (std::sync::LazyLock, core::error::Error);",
+        "use core::error::Error; type T = std::sync::LazyLock;",
+    ] {
+        let findings = scan_hidden(APIS, source, &["core"]);
+        assert_eq!(summary(&findings), [(LAZY, Version::new(1, 80, 0), 1)]);
+    }
+    // Language features do not depend on names.
+    let source = "fn f() { let Some(_) = core::x() else { return }; }";
+    assert_eq!(scan_hidden(TABLE, source, &["core", "std"]).len(), 1);
 }
 
 /// A glob can only bring in a module called `std` if the package has one.

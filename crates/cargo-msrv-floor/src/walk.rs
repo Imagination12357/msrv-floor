@@ -5,7 +5,8 @@ use std::fs;
 use std::mem;
 use std::path::{Path, PathBuf};
 
-use proc_macro2::{LineColumn, extra::DelimSpan};
+use proc_macro2::LineColumn;
+use proc_macro2::extra::{DelimSpan, invalidate_current_thread_spans};
 use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
@@ -39,10 +40,6 @@ pub struct SourceFile {
     pub ast: syn::File,
     /// The gated items that were removed from each module and block.
     pub removed: RemovedItems,
-    /// Names among `std`, `core` and `alloc` that may refer to something else.
-    pub renamed_crates: Vec<String>,
-    /// Those that may do so where a glob import is in scope.
-    pub glob_crates: Vec<String>,
     /// Whether the package uses edition 2015.
     pub edition_2015: bool,
 }
@@ -55,32 +52,37 @@ pub(crate) fn brace_position(brace: &DelimSpan) -> Option<LineColumn> {
     Some(brace.open().start())
 }
 
-pub struct Walk {
-    pub files: Vec<SourceFile>,
+/// Names among `std`, `core` and `alloc` that may refer to something else in a
+/// package.
+pub struct HiddenCrates {
+    pub renamed: Vec<String>,
+    /// Those that may do so where a glob import is in scope.
+    pub glob: Vec<String>,
+}
+
+/// What a walk leaves out.
+#[derive(Default)]
+pub struct Skipped {
     /// Number of removed nodes and files that were behind `cfg`, `cfg_attr` or an
     /// attribute of the `rustversion` crate.
-    pub skipped_cfg: usize,
+    pub cfg: usize,
     pub warnings: Vec<String>,
 }
 
-/// Parses the crate root files in `packages` and every module file they declare.
+/// Parses the crate root files of `package` and every module file they declare,
+/// and passes them to `on_file` one by one. Large packages need a lot of memory
+/// if it keeps them. Their spans are only valid during the call.
+///
+/// The returned names are known only after the last file. `seen` has the files
+/// that other packages have already passed on.
 ///
 /// Files that cannot be found, read or parsed produce a warning.
-pub fn walk(packages: &[SourcePackage]) -> Walk {
-    let mut walk = Walk {
-        files: Vec::new(),
-        skipped_cfg: 0,
-        warnings: Vec::new(),
-    };
-    let mut seen = HashSet::new();
-    for package in packages {
-        walk_package(package, &mut walk, &mut seen);
-    }
-    walk
-}
-
-fn walk_package(package: &SourcePackage, walk: &mut Walk, seen: &mut HashSet<PathBuf>) {
-    let first_file = walk.files.len();
+pub fn walk(
+    package: &SourcePackage,
+    seen: &mut HashSet<PathBuf>,
+    skipped: &mut Skipped,
+    mut on_file: impl FnMut(SourceFile),
+) -> HiddenCrates {
     let mut renamed_crates = package.renamed_crates.clone();
     // Crates often have their own `alloc` module, so any glob may bring it in. The
     // others only count if a module of this package has such an item.
@@ -92,6 +94,8 @@ fn walk_package(package: &SourcePackage, walk: &mut Walk, seen: &mut HashSet<Pat
         .collect();
 
     while let Some(ModuleFile { path, scope }) = queue.pop_front() {
+        // Otherwise, the source of every file stays in memory for its spans.
+        invalidate_current_thread_spans();
         if !seen.insert(fs::canonicalize(&path).unwrap_or_else(|_| path.clone())) {
             continue;
         }
@@ -101,14 +105,15 @@ fn walk_package(package: &SourcePackage, walk: &mut Walk, seen: &mut HashSet<Pat
         let mut ast = match parsed {
             Ok(ast) => ast,
             Err(error) => {
-                walk.warnings
+                skipped
+                    .warnings
                     .push(format!("skipped {}: {error}", path.display()));
                 continue;
             }
         };
         find_glob_crates(&ast.items, &mut glob_crates);
         if ast.attrs.iter().any(|attr| gates_file(&attr.meta)) {
-            walk.skipped_cfg += 1;
+            skipped.cfg += 1;
             continue;
         }
 
@@ -132,13 +137,11 @@ fn walk_package(package: &SourcePackage, walk: &mut Walk, seen: &mut HashSet<Pat
             warnings: Vec::new(),
         };
         cleaner.visit_file_mut(&mut ast);
-        walk.skipped_cfg += cleaner.skipped_cfg;
-        walk.warnings.append(&mut cleaner.warnings);
+        skipped.cfg += cleaner.skipped_cfg;
+        skipped.warnings.append(&mut cleaner.warnings);
         queue.extend(cleaner.modules);
-        walk.files.push(SourceFile {
-            renamed_crates: Vec::new(),
+        on_file(SourceFile {
             removed: cleaner.removed,
-            glob_crates: Vec::new(),
             edition_2015: package.edition_2015,
             path,
             ast,
@@ -146,9 +149,9 @@ fn walk_package(package: &SourcePackage, walk: &mut Walk, seen: &mut HashSet<Pat
     }
     renamed_crates.sort();
     renamed_crates.dedup();
-    for file in &mut walk.files[first_file..] {
-        file.renamed_crates.clone_from(&renamed_crates);
-        file.glob_crates.clone_from(&glob_crates);
+    HiddenCrates {
+        renamed: renamed_crates,
+        glob: glob_crates,
     }
 }
 
