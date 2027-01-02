@@ -19,7 +19,7 @@ Do not add `--locked`, because that installs the table from when this version of
 For a program of about half the size, change the build settings. The installation then takes longer:
 
 ```sh
-cargo install cargo-msrv-floor --config "profile.release.lto=true" --config "profile.release.codegen-units=1" --config "profile.release.panic='abort'"
+cargo install --force cargo-msrv-floor --config "profile.release.lto=true" --config "profile.release.codegen-units=1" --config "profile.release.panic='abort'"
 ```
 
 ## Usage

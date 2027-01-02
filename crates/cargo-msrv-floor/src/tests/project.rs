@@ -601,4 +601,11 @@ fn removes_lock_messages_from_errors() {
         without_lock_messages(stderr),
         "    Updating crates.io index\nerror: a\n  b\n"
     );
+    // With `CARGO_TERM_COLOR=always`, which is common in CI.
+    let stderr = "\x1b[1m\x1b[92m    Blocking\x1b[0m waiting for file lock on package cache\n\
+        \x1b[1m\x1b[91merror\x1b[0m: a\n";
+    assert_eq!(
+        without_lock_messages(stderr),
+        "\x1b[1m\x1b[91merror\x1b[0m: a\n"
+    );
 }

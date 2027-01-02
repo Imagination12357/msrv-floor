@@ -362,12 +362,18 @@ fn cli_reports_a_stale_lockfile_cleanly() {
     let manifest = dir.path().join("dep/Cargo.toml");
     let text = fs::read_to_string(&manifest).unwrap();
     fs::write(manifest, text.replace("0.1.0", "0.2.0")).unwrap();
-    let output = run(dir.path(), &[]);
-    assert!(output.status.success(), "{output:?}");
-    let stderr = stderr(&output);
-    assert_eq!(stderr.matches("warning: ").count(), 1, "{stderr}");
-    let start = "warning: skipped dependencies, try --relax-deps: `cargo metadata` exited";
-    assert!(stderr.starts_with(start), "{stderr}");
-    assert!(stderr.contains("--locked"), "{stderr}");
-    assert!(!stderr.contains("Blocking"), "{stderr}");
+    // Whether one call of Cargo waits for another differs from run to run.
+    for color in ["never", "always"].repeat(4) {
+        let output = command(dir.path(), &[])
+            .env("CARGO_TERM_COLOR", color)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let stderr = stderr(&output);
+        assert_eq!(stderr.matches("warning: ").count(), 1, "{stderr}");
+        let start = "warning: skipped dependencies, try --relax-deps: `cargo metadata` exited";
+        assert!(stderr.starts_with(start), "{stderr}");
+        assert!(stderr.contains("--locked"), "{stderr}");
+        assert!(!stderr.contains("Blocking"), "{stderr}");
+    }
 }

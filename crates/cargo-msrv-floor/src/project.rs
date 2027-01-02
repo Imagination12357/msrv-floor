@@ -381,15 +381,11 @@ fn metadata(manifest: &Path, host: &str) -> anyhow::Result<Metadata> {
 }
 
 /// Removes what Cargo prints while it waits for another process, which can be one
-/// of this tool.
+/// of this tool. The line can contain color codes.
 pub(crate) fn without_lock_messages(stderr: &str) -> String {
     stderr
         .split_inclusive('\n')
-        .filter(|line| {
-            !line
-                .trim_start()
-                .starts_with("Blocking waiting for file lock")
-        })
+        .filter(|line| !(line.contains("Blocking") && line.contains("waiting for file lock")))
         .collect()
 }
 
@@ -583,9 +579,11 @@ pub(crate) fn output(command: &mut Command) -> anyhow::Result<String> {
         .output()
         .with_context(|| format!("could not run {program}"))?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = without_lock_messages(&String::from_utf8_lossy(&output.stderr));
         // Warnings and progress messages come before the error.
-        let error = stderr.split_once("error: ").map_or(&*stderr, |(_, e)| e);
+        let error = stderr
+            .split_once("error: ")
+            .map_or(stderr.as_str(), |(_, e)| e);
         bail!("{}", error.trim());
     }
     Ok(String::from_utf8(output.stdout)?)
