@@ -11,7 +11,7 @@ Breaking change:
 Faster, with the same results:
 
 - `--check` asks Cargo about a workspace only once and analyzes up to four members at the same time. For a workspace with 20 members, it takes 1.5 seconds instead of 9.
-- Independent Cargo calls run at the same time. In the repository of this tool, `cargo msrv-floor` takes 0.28 seconds instead of 0.44. With `--relax-deps`, a small project takes 2.7 seconds instead of 3.5.
+- Independent Cargo calls run at the same time. In the repository of this tool, `cargo msrv-floor` takes 0.24 seconds instead of 0.30. With `--relax-deps`, a small project takes 2.7 seconds instead of 3.5.
 
 Less memory:
 

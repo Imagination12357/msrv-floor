@@ -24,7 +24,7 @@ fn analyzes_sources_and_metadata() {
         "#,
     )
     .unwrap();
-    let project = Project::load(Some(&dir.path().join("Cargo.toml")), true).unwrap();
+    let project = Project::load(Some(&dir.path().join("Cargo.toml"))).unwrap();
     let analysis = analyze(&project, project.package(), Dependencies::Locked, &table);
     let mut labels: Vec<_> = analysis.findings.iter().map(|f| f.label.as_str()).collect();
     labels.sort();

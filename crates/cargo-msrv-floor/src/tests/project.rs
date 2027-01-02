@@ -91,7 +91,7 @@ impl Fixture {
     }
 
     fn project(&self, manifest: &str) -> Project {
-        Project::load(Some(&self.path(manifest)), false).unwrap()
+        Project::load(Some(&self.path(manifest))).unwrap()
     }
 
     fn packages(&self, manifest: &str) -> Vec<SourcePackage> {
@@ -560,7 +560,7 @@ fn ignores_default_members_for_a_single_package() {
 #[test]
 fn errors_on_missing_manifest() {
     let fixture = Fixture::new(&[]);
-    assert!(Project::load(Some(&fixture.path("Cargo.toml")), true).is_err());
+    assert!(Project::load(Some(&fixture.path("Cargo.toml"))).is_err());
 }
 
 #[test]

@@ -150,14 +150,13 @@ fn cli_check_keeps_the_order_of_members()
 
 ```rust
 // project.rs
-/// `with_host` starts the lookup of the host in the background.
-pub fn load(manifest_path: Option<&Path>, with_host: bool) -> anyhow::Result<Project>;
+pub fn load(manifest_path: Option<&Path>) -> anyhow::Result<Project>;
 // relax.rs: the package id in the copy, read once with `cargo metadata --no-deps`
 pub struct Workspace { /* as before */ package: Option<String> }
 ```
 
 - `cargo metadata --locked`와 `cargo tree`를 동시에 부른다. `--relax-deps`의 단계도 같은 함수를 쓴다.
-- `with_host`는 `--no-deps`가 아닐 때만 `true`다. 호스트를 못 찾은 오류는 의존성을 실제로 읽을 때만 쓴다.
+- 호스트는 의존성을 읽을 때 처음 찾는다. 첫 `cargo metadata`와 동시에 `rustc`를 부르면 rustup이 툴체인을 두 번 동시에 설치하다가 깨뜨릴 수 있다 (SA-005-001). (감사 후 바꿈)
 - `analyze`는 잠긴 의존성을 다른 스레드에서 읽는 동안 소스를 검사한다. `--relax-deps`의 탐색은 소스의 하한이 나온 뒤에 시작한다.
 
 - [ ] **Step 1: Write the tests**

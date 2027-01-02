@@ -9,8 +9,8 @@ use std::fs;
 use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, OnceLock};
-use std::thread::{self, JoinHandle};
+use std::sync::OnceLock;
+use std::thread;
 
 use anyhow::{Context, anyhow, bail};
 use cargo_metadata::{Dependency, DependencyKind, Edition, Metadata, MetadataCommand};
@@ -29,7 +29,6 @@ pub struct Project {
     metadata: Metadata,
     /// The manifest of the selected package, or `None` for a virtual workspace.
     package: Option<PathBuf>,
-    host_thread: Mutex<Option<JoinHandle<anyhow::Result<String>>>>,
     host: OnceLock<Result<String, String>>,
     /// The workspace with the dependencies in `Cargo.lock`.
     locked: OnceLock<Result<Metadata, String>>,
@@ -46,21 +45,19 @@ pub struct Member {
 /// In the methods, `package` is the manifest of a member, or `None` for all.
 impl Project {
     /// Reads the workspace of `manifest_path`. Without a path, the manifest is
-    /// searched like Cargo does. `with_host` starts a lookup in the background
-    /// that [`Project::locked_dependencies`] needs.
-    pub fn load(manifest_path: Option<&Path>, with_host: bool) -> anyhow::Result<Project> {
+    /// searched like Cargo does.
+    pub fn load(manifest_path: Option<&Path>) -> anyhow::Result<Project> {
         let manifest = match manifest_path {
             Some(path) => path.to_path_buf(),
             None => find_manifest()?,
         };
-        // Without a thread, the host is looked up when it is needed.
-        let thread = with_host.then(|| thread::Builder::new().spawn(host).ok());
+        // Nothing may run at the same time as this first call. It can make rustup
+        // install the toolchain, and two installations at once break it.
         let metadata = read_workspace(&manifest)?;
         let package = find_package(&metadata, &manifest)?;
         Ok(Project {
             package: package.map(|package| package.manifest_path.clone().into()),
             metadata,
-            host_thread: Mutex::new(thread.flatten()),
             host: OnceLock::new(),
             locked: OnceLock::new(),
         })
@@ -162,10 +159,7 @@ impl Project {
     }
 
     fn host(&self) -> anyhow::Result<&str> {
-        let host = self.host.get_or_init(|| {
-            let thread = self.host_thread.lock().ok().and_then(|mut t| t.take());
-            shared(thread.map_or_else(host, |thread| finished(thread.join())))
-        });
+        let host = self.host.get_or_init(|| shared(host()));
         host.as_deref().map_err(|error| anyhow!("{error}"))
     }
 

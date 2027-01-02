@@ -89,7 +89,7 @@ fn main() -> ExitCode {
 
 fn run(args: &Args) -> anyhow::Result<ExitCode> {
     let table = Table::parse(msrv_floor_table::TABLE)?;
-    let project = Project::load(args.manifest_path.as_deref(), !args.no_deps)?;
+    let project = Project::load(args.manifest_path.as_deref())?;
     if args.check {
         return check(args, &project, &table);
     }
